@@ -6,7 +6,7 @@
   "version": "0.2.0",
   "licence": "GPL-3.0",
   "min_app_version": "0.68.0",
-  "summary": "Sends Woodwork cabinets to Blender with the grain right on every board. Free Blender add-ons add wood photos, hardware, opening doors and finished renders.",
+  "summary": "Turn a cabinet design into finished pictures in Blender: real wood grain, hardware, doors that open, lights and cameras. Uses two free Blender add-ons.",
   "description": "README.md",
   "category": "productivity",
   "tags": ["woodworking", "cabinets", "kitchen", "blender", "rendering", "usd", "textures", "hardware"],

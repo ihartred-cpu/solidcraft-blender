@@ -39,7 +39,7 @@ An L or U kitchen gets a wall behind each run and is only photographed from its 
 
 ## How long it takes
 
-Measured on an RTX 3080 with the kitchen in the README, with Blender's factory settings and
+Measured on an RTX 3080 with the demo kitchen, with Blender's factory settings and
 before any grading:
 
 | | Time |

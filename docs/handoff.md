@@ -139,5 +139,5 @@ time: closed, open, closed. Quick Shots uses that for its doors-open picture and
 
 - `drawer_open` is a share of the runner's length.
 - Everything opens together, so neighbours in a tight corner can pass through each other.
-- The return leaf of a corner cabinet's door swings with the first.
+- The return leaf of a corner cabinet's door swings with the first. It doesn't get a pull.
 - A door with no hinges, or a drawer with no runners, doesn't move.
