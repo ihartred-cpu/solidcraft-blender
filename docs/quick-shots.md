@@ -24,6 +24,11 @@ there. For the room you can pick the wall colour and any floor material in your 
 **Make a sweep GIF** moves the camera across the kitchen and back while the doors open and close. It saves a GIF
 that loops, and an MP4 if you want one. The MP4 is a small fraction of the GIF's size.
 
+**Make a tour GIF** starts with the same sweep, then zooms in on each detail shot you ticked and pauses there
+before it goes back to the start. It visits the drawer first, then the interior, then the close-up, while the
+doors close again. Stops that were skipped are left out, and the camera keeps clear of open doors and
+cabinets. With no detail shots ticked there is nothing to zoom to.
+
 ## The detail shots
 
 - **Close-up** goes to the handle the camera sees best, or the corner of a front if there isn't one.
@@ -57,7 +62,11 @@ before any grading:
 |---|---|
 | The first six shots, Quick | about 20 seconds |
 | The first six shots, Final | 7 min 14 s |
-| A 4 second sweep at 640 px, GIF and MP4 | about 30 seconds |
+| A 4 second sweep at 640 px, GIF and MP4 | about 35 seconds |
+| A tour at 640 px with two or three stops, GIF and MP4 | 1 min 15 s to 1 min 30 s |
+
+A tour runs 7 to 9 seconds. At 640 px its GIF is about 10 MB and the MP4 under 1 MB. At 480 px the GIF is about
+half that. Many chat apps limit the size of a file, so the MP4 is the easier one to post.
 
 If it's slow, check that Blender uses your graphics card: **Edit > Preferences > System > Cycles
 Render Devices**.

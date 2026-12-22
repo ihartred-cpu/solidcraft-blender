@@ -5,6 +5,7 @@ scene you were working in keeps its cameras, lights, world and render settings.
 
   subject.py  what is in the scene: size, floor, which way the fronts face, frames where doors open
   build.py    backdrop, lights, cameras, exposure
+  tour.py     the route from the sweep to each detail and back
   gif.py      a small GIF writer
   __init__.py settings, panel, and the operators that build and render
 """
@@ -12,7 +13,7 @@ scene you were working in keeps its cameras, lights, world and render settings.
 bl_info = {
     "name": "Quick Shots",
     "author": "Nick",
-    "version": (0, 2, 1),
+    "version": (0, 3, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Quick Shots",
     "description": "Backdrop, lights and cameras fitted to your cabinets, rendered as a set",
@@ -29,7 +30,7 @@ import numpy as np
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, PointerProperty, StringProperty,
                        FloatVectorProperty)
 
-from . import build, gif
+from . import build, gif, tour
 
 SHOTS = [
     ("FRONT", "Front", "Straight on", 1),
@@ -267,9 +268,19 @@ class _Render:
         context.workspace.status_text_set(text + ". Esc in the render window stops")
         self.next_job()
         self.busy = True
-        if "CANCELLED" in bpy.ops.render.render("INVOKE_DEFAULT", write_still=True, scene=self.scene.name):
-            self.busy, self.stopped = False, True
+        bpy.app.timers.register(self.fire, first_interval=0)
         return {"PASS_THROUGH"}
+
+    def fire(self):
+        """Starts the render from a timer of its own. Started from modal(), while Blender is still handing
+        events to its panels, it can crash Blender 5.2 when a panel is just sliding open or shut."""
+        started = False
+        try:
+            started = "CANCELLED" not in bpy.ops.render.render(
+                "INVOKE_DEFAULT", write_still=True, scene=self.scene.name)
+        finally:
+            if not started:
+                self.busy, self.stopped = False, True
 
     def halted(self):
         return "Stopped. The shots already done are in the folder"
@@ -299,12 +310,11 @@ class QUICKSHOTS_OT_render(_Render, bpy.types.Operator):
         return context.scene
 
 
-class QUICKSHOTS_OT_sweep(_Render, bpy.types.Operator):
-    bl_idname = "quick_shots.sweep"
-    bl_label = "Make a sweep GIF"
-    bl_description = ("Move the camera gently across the front and back, as a loop. A door and drawer "
-                      "animation in your scene plays on the way across and closes on the way back")
+class _Movie(_Render):
+    """Renders the frames of plan() small, then writes them as a GIF (and an MP4). A plain class: Blender
+    drops an operator when another one that inherits from it registers."""
     HUNDREDTHS = 6  # per frame; GIF counts in 1/100 s
+    NAME = ""
 
     def prepare(self, context):
         scene = context.scene
@@ -324,27 +334,19 @@ class QUICKSHOTS_OT_sweep(_Render, bpy.types.Operator):
         r.resolution_y = round(r.resolution_x / build.SHAPES[s.shape] / 2) * 2
         c.samples, c.adaptive_threshold = 48, 0.04
 
-    def plan(self, scene):
-        cam, pose = build.sweep_rig(scene)
-        half = max(2, round(scene.quick_shots.sweep_seconds * 100 / self.HUNDREDTHS / 2))
-
-        def aim(i):
-            scene.camera = cam
-            pose(i / half)
-
-        self.files = [os.path.join(self.temp, f"{i:04d}.png") for i in range(half + 1)]
+    def frame_jobs(self, aim, count):
+        self.files = [os.path.join(self.temp, f"{i:04d}.png") for i in range(count)]
         return [((lambda i=i: aim(i)), f) for i, f in enumerate(self.files)]
 
     def done(self):
-        n = len(self.files)
-        order = list(range(n)) + list(range(n - 2, 0, -1))
         frames = [self.read(f) for f in self.files]
-        name = os.path.join(self.folder, "Sweep")
-        gif.write(name + ".gif", frames, order, self.HUNDREDTHS)
-        made = "Sweep.gif"
+        name = os.path.join(self.folder, self.NAME)
+        gif.write(name + ".gif", frames, self.order, [self.HUNDREDTHS * n for n in self.shown])
+        made = f"{self.NAME}.gif"
         if self.scene.quick_shots.sweep_mp4:
-            build.write_mp4(name + ".mp4", [self.files[i] for i in order], self.HUNDREDTHS)
-            made += " and Sweep.mp4"
+            build.write_mp4(name + ".mp4", [self.files[i] for i, n in zip(self.order, self.shown) for _ in range(n)],
+                            self.HUNDREDTHS)
+            made += f" and {self.NAME}.mp4"
         return f"{made} in {self.folder}"
 
     def read(self, path):
@@ -373,6 +375,46 @@ class QUICKSHOTS_OT_sweep(_Render, bpy.types.Operator):
         r, c = self.scene.render, self.scene.cycles
         r.resolution_x, r.resolution_y, c.samples, c.adaptive_threshold, r.image_settings.color_mode = self.look
         shutil.rmtree(self.temp, ignore_errors=True)
+
+
+class QUICKSHOTS_OT_sweep(_Movie, bpy.types.Operator):
+    bl_idname = "quick_shots.sweep"
+    bl_label = "Make a sweep GIF"
+    bl_description = ("Move the camera gently across the front and back, as a loop. A door and drawer "
+                      "animation in your scene plays on the way across and closes on the way back")
+    NAME = "Sweep"
+
+    def plan(self, scene):
+        cam, pose = build.sweep_rig(scene)
+        half = max(2, round(scene.quick_shots.sweep_seconds * 100 / self.HUNDREDTHS / 2))
+
+        def aim(i):
+            scene.camera = cam
+            pose(i / half)
+
+        self.order = list(range(half + 1)) + list(range(half - 1, 0, -1))
+        self.shown = [1] * len(self.order)
+        return self.frame_jobs(aim, half + 1)
+
+
+class QUICKSHOTS_OT_tour(_Movie, bpy.types.Operator):
+    bl_idname = "quick_shots.tour"
+    bl_label = "Make a tour GIF"
+    bl_description = ("Sweep across the front while the doors and drawers open, then zoom to each detail shot "
+                      "you ticked (close-up, drawer, interior) and back, as a loop. Takes about two and a half "
+                      "times as long as a sweep")
+    HUNDREDTHS = 7
+    NAME = "Tour"
+
+    def plan(self, scene):
+        cam, pose, count, self.shown = tour.rig(scene, self.HUNDREDTHS / 100)
+        self.order = list(range(count))
+
+        def aim(i):
+            scene.camera = cam
+            pose(i)
+
+        return self.frame_jobs(aim, count)
 
 
 class QUICKSHOTS_OT_back(bpy.types.Operator):
@@ -488,7 +530,7 @@ class QUICKSHOTS_PT_panel(bpy.types.Panel):
 
 
 class QUICKSHOTS_PT_sweep(bpy.types.Panel):
-    bl_label = "Sweep GIF"
+    bl_label = "Moving GIF"
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Quick Shots"
@@ -506,10 +548,13 @@ class QUICKSHOTS_PT_sweep(bpy.types.Panel):
         col = layout.column()
         col.scale_y = 1.3
         col.operator("quick_shots.sweep", icon="CAMERA_DATA")
+        col.operator("quick_shots.tour", icon="VIEWZOOM")
+        ticked = [name for key, name, *_ in SHOTS if key in s.shots and key in {"DETAIL", "DRAWER", "INSIDE"}]
+        layout.label(text="Tour stops: " + (", ".join(ticked) or "none, tick a detail shot above"))
 
 
 CLASSES = (QuickShotsSettings, QUICKSHOTS_OT_setup, QUICKSHOTS_OT_shoot, QUICKSHOTS_OT_render,
-           QUICKSHOTS_OT_sweep, QUICKSHOTS_OT_back, QUICKSHOTS_OT_remove, QUICKSHOTS_OT_open_folder,
+           QUICKSHOTS_OT_sweep, QUICKSHOTS_OT_tour, QUICKSHOTS_OT_back, QUICKSHOTS_OT_remove, QUICKSHOTS_OT_open_folder,
            QUICKSHOTS_PT_panel, QUICKSHOTS_PT_sweep)
 
 

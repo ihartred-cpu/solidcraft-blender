@@ -88,7 +88,9 @@ def _lzw(indices):
 
 def write(path, frames, order, hundredths):
     """`frames`: equal-sized h x w x 3 uint8 arrays. `order`: which frame to show, in turn; a frame
-    shown twice is only encoded once. `hundredths`: time each one stays, in 1/100 s."""
+    shown twice is only encoded once. `hundredths`: time each one stays, in 1/100 s, or a list with one
+    for each entry in `order`."""
+    times = hundredths if isinstance(hundredths, list) else [hundredths] * len(order)
     h, w = frames[0].shape[:2]
     step = max(1, len(frames) * h * w // 400000)
     palette = _palette(np.concatenate([f.reshape(-1, 3)[i % step::step] for i, f in enumerate(frames)]))
@@ -108,7 +110,7 @@ def write(path, frames, order, hundredths):
     with open(path, "wb") as out:
         out.write(b"GIF89a" + struct.pack("<HHBBB", w, h, 0xF7, 0, 0) + palette.tobytes())
         out.write(b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00")
-        for i in order:
-            out.write(b"\x21\xf9\x04\x04" + struct.pack("<H", hundredths) + b"\x00\x00")
+        for i, time in zip(order, times):
+            out.write(b"\x21\xf9\x04\x04" + struct.pack("<H", time) + b"\x00\x00")
             out.write(b"\x2c" + struct.pack("<HHHHB", 0, 0, w, h, 0) + packed[i])
         out.write(b"\x3b")

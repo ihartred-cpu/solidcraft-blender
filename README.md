@@ -22,6 +22,12 @@ hinges and pulls, and doors that open, plus a short moving GIF.
 
 ![A camera sweep while the doors and drawers open](docs/images/sweep.gif)
 
+*The sweep.*
+
+![A tour of the workbench, zooming in on a drawer and the top's corner](docs/images/tour.gif)
+
+*The tour, which also zooms in on the details.*
+
 ## How the chain works
 
 It starts with [Woodwork](https://workshop.solidcraft.io/plugin/tomasdjo/woodwork), SolidCraft's free cabinet plugin.
@@ -45,7 +51,7 @@ You need three files: one for SolidCraft and two for Blender (4.2 or newer, test
 |---|---|
 | [SolidCraft plugin](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/solidcraft-plugin-blender-handoff-0.2.1.zip) | In SolidCraft, **Preferences > Plugins > Install plugin…**, then choose a folder for the exports |
 | [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff-0.7.2.zip) | Drag the zip into the Blender window |
-| [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots-0.2.1.zip) | Drag the zip into the Blender window |
+| [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots-0.3.0.zip) | Drag the zip into the Blender window |
 
 ## From design to pictures
 

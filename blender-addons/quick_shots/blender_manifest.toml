@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "quick_shots"
-version = "0.2.1"
+version = "0.3.0"
 name = "Quick Shots"
 tagline = "Backdrop, lights, cameras and a render set for your cabinets"
 maintainer = "Nick (ihartred-cpu)"

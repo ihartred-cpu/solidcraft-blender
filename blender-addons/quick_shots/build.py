@@ -1069,6 +1069,8 @@ def sweep_rig(scene):
         scene["qs_sweep"] = cam.name
     cam.data.lens, cam.data.sensor_width, cam.data.sensor_fit = LENS, SENSOR, "HORIZONTAL"
     cam.data.shift_y = (top + bottom) / 2 * LENS / SENSOR
+    cam.data.dof.use_dof = False
+    scene["qs_far"] = far
     cam.data.clip_start, cam.data.clip_end = stage.radius * 0.01, far * 40
 
     def pose(t):

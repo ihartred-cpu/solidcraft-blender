@@ -6,7 +6,7 @@ exposure. Everything below was added on top. None of it is needed, and none of i
 
 | Added | What it did | Cost |
 |---|---|---|
-| [Render Raw](https://superhivemarket.com/products/render-raw) 1.3.4 | Graded every picture and the sweep, except the plain examples | Paid |
+| [Render Raw](https://superhivemarket.com/products/render-raw) 1.3.4 | Graded every picture and both GIFs, except the plain examples | Paid |
 | [Lens Sim](https://superhivemarket.com/products/lens-sim) 4.1.0 | The camera for the README's top picture only: a 28 mm f/2.8 Leica Elmarit at f/5.6 | Paid, with a watermarked demo |
 | Teak, birch plywood, MDF and brushed aluminum materials | The kitchen's fronts and toe kick, and the whole workbench | From a personal Blender library |
 | Buff Linen (GS20M) decor photo, Salt collection by Saviola | The cabinet insides in the top picture | From the laminate's maker |
