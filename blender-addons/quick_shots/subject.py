@@ -111,6 +111,26 @@ def facings(all_parts, metre):
     return sorted(groups, key=lambda g: -g[1])
 
 
+class Move:
+    """A front that opens: the part closed and open, and whether it slides or swings."""
+    __slots__ = ("closed", "open", "shift", "slides")
+
+    def __init__(self, closed, opened):
+        self.closed, self.open = closed, opened
+        self.shift = opened.center - closed.center
+        turned = max(np.linalg.norm(b[1] / (np.linalg.norm(b[1]) or 1) - a[1] / (np.linalg.norm(a[1]) or 1))
+                     for a, b in zip(closed.axes, opened.axes))
+        self.slides = turned < 0.05
+
+
+def opening(closed, opened, metre):
+    """The fronts that move between two poses. The parts have to be the same ones in the same order."""
+    if [p.name for p in closed] != [p.name for p in opened]:
+        return []
+    moves = [Move(a, b) for a, b in zip(closed, opened) if is_front(a)]
+    return [m for m in moves if np.linalg.norm(m.shift) > 0.05 * metre]
+
+
 def wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
 

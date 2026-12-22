@@ -12,6 +12,7 @@ Adds a **Blender** group to the ribbon with two buttons:
 **Grain runs** has two settings: along each board's longest side, or vertical on every board that
 stands (doors, sides, fronts). It uses the board's position in the room, so a cabinet turned in a
 run still gets it right.
+The sides, front and back of a drawer box always run lengthwise; the drawer front follows the doors.
 
 ## Limits
 

@@ -14,7 +14,7 @@ press **Set up and render**. When it's done, **Open the renders** shows the fold
 | Front | Worked out from the door and drawer names, or you pick the side |
 | Setting | Studio, room, cut-out (transparent, keeps the shadow), or your own scene |
 | Light | Soft studio, bright and even, window daylight, dappled sun, evening, dramatic, or your own |
-| Shots | Front, three-quarter left and right, from above, close-up, doors open |
+| Shots | Front, three-quarter left and right, from above, close-up, doors open, drawer detail, interior detail |
 | Shape | 3:2, 16:9, 1:1, 4:5 |
 | Quality | Quick (1280 px), Good (1920 px), Final (3840 px) |
 
@@ -23,6 +23,17 @@ there. For the room you can pick the wall colour and any floor material in your 
 
 **Make a sweep GIF** moves the camera across the kitchen and back while the doors open and close. It saves a GIF
 that loops, and an MP4 if you want one. The MP4 is a small fraction of the GIF's size.
+
+## The detail shots
+
+- **Close-up** goes to the handle the camera sees best, or the corner of a front if there isn't one.
+- **Drawer detail** looks into an open drawer: the corner of the box, its side and the runner.
+- **Interior detail** looks inside an open cabinet: the side, a shelf edge and a hinge. It gets a longer
+  exposure than the others, because it's dark in there.
+
+The last two need doors and drawers that open, which Handoff adds. Each picks one the camera can really see
+into. If there isn't one, that shot is skipped and **What it worked out** in the panel says why. When every
+drawer in a stack is open, it's usually the top one you'll see.
 
 ## Your render settings
 
@@ -44,8 +55,8 @@ before any grading:
 
 | | Time |
 |---|---|
-| Six pictures, Quick | about 20 seconds |
-| Six pictures, Final | 7 min 14 s |
+| The first six shots, Quick | about 20 seconds |
+| The first six shots, Final | 7 min 14 s |
 | A 4 second sweep at 640 px, GIF and MP4 | about 30 seconds |
 
 If it's slow, check that Blender uses your graphics card: **Edit > Preferences > System > Cycles

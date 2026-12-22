@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Blender Handoff",
     "author": "Blender Handoff",
-    "version": (0, 4, 2),
+    "version": (0, 7, 2),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Handoff",
     "description": "Finishes a SolidCraft .usdz from Blender Handoff: your wood photos with the grain SolidCraft chose, detailed hardware models, real glass, and doors and drawers that open",
@@ -65,9 +65,10 @@ def _uv_area(uv, poly):
     return abs(sum(a.x * b.y - b.x * a.y for a, b in zip(t, t[1:] + t[:1]))) / 2
 
 
-def mm_per_uv(objects, material):
-    """Millimetres along the board for one UV unit in u and in v, measured on the largest face
-    that uses `material` and has usable UVs. None when no face can tell."""
+def uv_directions(objects, material):
+    """Which way, and how far in scene units, the board runs for one UV unit in u and in v: two world
+    vectors, measured on the largest face that uses `material` and has usable UVs. None when no face
+    can tell."""
     best = None
     for obj in objects:
         mesh = obj.data
@@ -111,8 +112,44 @@ def mm_per_uv(objects, material):
     # world = dP/du * du + dP/dv * dv
     dpdu = (q1 * e2.y - q2 * e1.y) / det
     dpdv = (q2 * e1.x - q1 * e2.x) / det
-    unit_mm = bpy.context.scene.unit_settings.scale_length * 1000.0
-    return dpdu.length * unit_mm, dpdv.length * unit_mm
+    return dpdu, dpdv
+
+
+def _unit_mm():
+    return bpy.context.scene.unit_settings.scale_length * 1000.0
+
+
+def mm_per_uv(objects, material):
+    """Millimetres along the board for one UV unit in u and in v, or None."""
+    d = uv_directions(objects, material)
+    return None if d is None else (d[0].length * _unit_mm(), d[1].length * _unit_mm())
+
+
+def lay_uvs(objects):
+    """SolidCraft saves at most 128 textured boards in a design; the rest arrive with a material but no
+    UVs. Lays them flat on each face, 1 UV = 1 m, v along the board's longest side as Woodwork lays its
+    grain. Returns the names of the boards it helped."""
+    done = []
+    for o in objects:
+        me = o.data
+        if len(me.uv_layers) or not me.polygons or not any(s.material for s in o.material_slots):
+            continue
+        r = o.matrix_world.to_3x3()
+        size = [(r.col[i].length or 1.0) * (max(c[i] for c in o.bound_box) - min(c[i] for c in o.bound_box))
+                for i in range(3)]
+        scale = [(r.col[i].length or 1.0) * _unit_mm() / 1000 for i in range(3)]
+        long = size.index(max(size))
+        uv = me.uv_layers.new(name="UVMap")
+        for p in me.polygons:
+            face = max(range(3), key=lambda i: abs(p.normal[i]))
+            rest = [i for i in range(3) if i != face]
+            v = long if long in rest else max(rest, key=lambda i: size[i])
+            u = next(i for i in rest if i != v)
+            for li in p.loop_indices:
+                co = me.vertices[me.loops[li].vertex_index].co
+                uv.data[li].uv = (co[u] * scale[u], co[v] * scale[v])
+        done.append(o.name)
+    return done
 
 
 def _image(path, colour):
@@ -128,8 +165,9 @@ def _rgb(text):
     return (*lin, 1.0)
 
 
-def rebuild(material, look, base, scale_uv, uv_name):
-    """Replaces `material`'s nodes with the look: photos at real size through a Mapping node."""
+def rebuild(material, look, base, scale_uv, uv_name, seed=None):
+    """Replaces `material`'s nodes with the look: photos at real size through a Mapping node.
+    Materials with the same `seed` start at the same spot of the photo."""
     material.use_nodes = True
     nt = material.node_tree
     nt.nodes.clear()
@@ -141,7 +179,7 @@ def rebuild(material, look, base, scale_uv, uv_name):
     bsdf.inputs["Roughness"].default_value = float(look.get("roughness_value", 0.6))
     if "metallic_value" in look:
         bsdf.inputs["Metallic"].default_value = float(look["metallic_value"])
-    if "color" not in look:
+    if "color" not in look and "wood" not in look:
         bsdf.inputs["Base Color"].default_value = _rgb(look.get("rgb", "#bbbbbb"))
         return "colour"
 
@@ -159,8 +197,13 @@ def rebuild(material, look, base, scale_uv, uv_name):
         su, sv = sv, su
     mapping.inputs["Scale"].default_value = (su, sv, 1.0)
     if look.get("random_offset", True):
-        rnd = random.Random(material.name)
+        rnd = random.Random(seed or material.name)
         mapping.inputs["Location"].default_value = (rnd.random(), rnd.random(), 0.0)
+    if "wood" in look:
+        if look.get("random_offset", True):  # mm here: move a board's start by up to a metre
+            mapping.inputs["Location"].default_value = (rnd.random() * 1000, rnd.random() * 1000, 0.0)
+        _ready_made(nt, mapping, bsdf, look)
+        return "wood"
 
     def tex(key, colour, y):
         if key not in look:
@@ -200,7 +243,11 @@ def apply_looks(looks_path, objects=None):
         for s in o.material_slots:
             if s.material:
                 mats.setdefault(s.material.name, s.material)
+    lay_uvs([o for o in objects if any(s.material and find_look(s.material.name, looks) for s in o.material_slots)])
     done, missing, skipped = [], [], []
+    seeds, matched = {}, []
+    if getattr(bpy.context.scene, "handoff_match", False):
+        seeds, matched = match_fronts(objects, looks)
     for name, mat in sorted(mats.items()):
         found = find_look(name, looks)
         if not found:
@@ -221,12 +268,118 @@ def apply_looks(looks_path, objects=None):
         uv_name = None
         if users and users[0].data.uv_layers.active:
             uv_name = users[0].data.uv_layers.active.name
-        kind = rebuild(mat, look, base, scale_uv, uv_name)
+        kind = rebuild(mat, look, base, scale_uv, uv_name, seeds.get(name))
         done.append({"material": name, "look": look_name, "kind": kind, "edges_fixed": edges,
                      "scale_uv": [round(scale_uv[0], 4), round(scale_uv[1], 4)]})
-    return {"applied": done, "no_uvs": missing, "untouched": skipped}
+    return {"applied": done, "no_uvs": missing, "untouched": skipped, "matched": matched}
 
 
+
+# --------------------------------------------------------------------------------------------
+# Grain-matched fronts
+# --------------------------------------------------------------------------------------------
+#
+# A shop cuts a drawer stack or a pair of doors out of one sheet, so the figure runs on across the
+# gaps. The same here: fronts that belong together get their UVs from one shared origin.
+
+MATCH_GAP = 0.012    # metres: fronts further apart than this are not one sheet
+MATCH_PLANE = 0.003  # metres: how far two faces may be out of line
+
+
+def _front_groups(fronts):
+    """Fronts that would be cut from one sheet: above one another in one stack, or side by side on one
+    cabinet. `fronts`: (object, across range, up range, depth of the face, facing)."""
+    boss = list(range(len(fronts)))
+
+    def top(i):
+        while boss[i] != i:
+            i = boss[i]
+        return i
+
+    def cabinet(obj):
+        return re.sub(r"_(Door(_[LR])?|Drawer_\d+_Front|Front)$", "", _base_name(obj.name))
+
+    def shared(a, b):
+        return min(a[1], b[1]) - max(a[0], b[0])
+
+    def apart(a, b):
+        return max(a[0], b[0]) - min(a[1], b[1])
+
+    for i, (oa, xa, za, da, na) in enumerate(fronts):
+        for j, (ob, xb, zb, db, nb) in enumerate(fronts[:i]):
+            if na.dot(nb) < 0.999 or abs(da - db) > MATCH_PLANE:
+                continue
+            narrow = min(xa[1] - xa[0], xb[1] - xb[0])
+            wide = max(xa[1] - xa[0], xb[1] - xb[0])
+            stacked = shared(xa, xb) > 0.98 * narrow and -0.001 < apart(za, zb) < MATCH_GAP
+            # a short front over one long one is one stack only when their sides line up, or when
+            # a pair fills the width of the front above it
+            stacked = stacked and (narrow > 0.98 * wide or cabinet(oa) == cabinet(ob))
+            beside = cabinet(oa) == cabinet(ob) and -0.001 < apart(xa, xb) < MATCH_GAP and \
+                shared(za, zb) > 0.98 * min(za[1] - za[0], zb[1] - zb[0])
+            if stacked or beside:
+                boss[top(i)] = top(j)
+    groups = {}
+    for i, f in enumerate(fronts):
+        groups.setdefault(top(i), []).append(f[0])
+    return [g for g in groups.values() if len(g) > 1]
+
+
+def match_fronts(objects, looks):
+    """Runs the photo on across fronts that belong together. Returns ({material name: seed}, groups of
+    object names). Measured where the fronts stand, so run it with the doors and drawers shut."""
+    metre = 1.0 / bpy.context.scene.unit_settings.scale_length
+    fronts, face = [], {}
+    for o in objects:
+        if not _is_front(o) or o.data.uv_layers.active is None:
+            continue
+        polys = [p for p in o.data.polygons]
+        if not polys:
+            continue
+        big = max(polys, key=lambda p: p.area)
+        mat = o.material_slots[big.material_index].material if big.material_index < len(o.material_slots) else None
+        found = find_look(mat.name, looks) if mat else None
+        if not found or "color" not in found[2]:
+            continue
+        dirs = uv_directions([o], mat)
+        if dirs is None:
+            continue
+        r = o.matrix_world.to_3x3()
+        n = _outward(o, (r @ big.normal).normalized())
+        if abs(n.z) > 0.1:
+            continue
+        across = Vector((0, 0, 1)).cross(n).normalized()
+        pts = [o.matrix_world @ v.co for v in o.data.vertices]
+        span = lambda a: (min(p.dot(a) for p in pts) / metre, max(p.dot(a) for p in pts) / metre)
+        fronts.append((o, span(across), span(Vector((0, 0, 1))), span(n)[1], n))
+        # the same wood, grain running the same way: only those can match
+        face[o] = (mat, n, dirs, found[1])
+    seeds, names = {}, []
+    for group in _front_groups(fronts):
+        parts = {}
+        for o in group:
+            mat, n, (du, dv), look = face[o]
+            parts.setdefault((look, abs(dv.normalized().z) > 0.7), []).append(o)
+        for same in parts.values():
+            if len(same) < 2:
+                continue
+            same.sort(key=lambda o: o.name)
+            _, _, (du, dv), _ = face[same[0]]
+            origin = same[0].matrix_world @ Vector(same[0].bound_box[0])
+            u, v = du.normalized(), dv.normalized()
+            for o in same:
+                mat, n, (ou, ov), _ = face[o]
+                uv, r = o.data.uv_layers.active, o.matrix_world.to_3x3()
+                for p in o.data.polygons:
+                    if p.material_index >= len(o.material_slots) or o.material_slots[p.material_index].material != mat \
+                            or abs((r @ p.normal).normalized().dot(n)) < 0.99:
+                        continue
+                    for li in p.loop_indices:
+                        q = o.matrix_world @ o.data.vertices[o.data.loops[li].vertex_index].co - origin
+                        uv.data[li].uv = (q.dot(u) / ou.length, q.dot(v) / ov.length)
+                seeds[mat.name] = same[0].name
+            names.append([o.name for o in same])
+    return seeds, names
 
 
 def _settings(path):
@@ -504,7 +657,16 @@ def _local_box(obj):
 # them unless an entry says "colors": "file".
 FINISHES = [
     (("brushed nickel", "satin nickel"), (0.76, 0.72, 0.64), 1.0, 0.34),
+    # Blum's painted steel (LEGRABOX): matt powder coats, a hint of metal under them
+    (("orion grey strip",), (0.075, 0.077, 0.08), 0.2, 0.45),
+    (("carbon black strip",), (0.008, 0.009, 0.011), 0.1, 0.45),
+    (("pale grey",), (0.50, 0.50, 0.49), 0.0, 0.45),
+    (("orion grey", "orion", "_ogr", " ogr"), (0.085, 0.088, 0.09), 0.15, 0.42),
+    (("carbon black", "_blk", " blk"), (0.006, 0.0068, 0.0095), 0.15, 0.40),
+    (("silk white", "_wte", " wte"), (0.70, 0.67, 0.62), 0.05, 0.40),
+    (("stainless steel", "_ss", " ss"), (0.70, 0.70, 0.69), 1.0, 0.30),
     (("zinc", "verzink", "galvan"), (0.66, 0.68, 0.70), 1.0, 0.38),
+    (("onyx",), (0.035, 0.033, 0.032), 0.9, 0.28),  # black nickel hinges
     (("nickel", "vernickel"), (0.76, 0.72, 0.64), 1.0, 0.12),
     (("chrom", "chrome"), (0.80, 0.80, 0.80), 1.0, 0.08),
     (("alu", "edelstahl", "stainless", "steel", "st-"), (0.70, 0.70, 0.70), 1.0, 0.30),
@@ -591,7 +753,7 @@ def load_model(scene, key, entry, base, target_box, mirrored=False):
     for o in list(coll.objects):
         coll.objects.unlink(o)
     if entry.get("builtin"):
-        objs = build_builtin(entry["builtin"], _model_length(key, target_box), entry.get("cc_mm", PULL_CC))
+        objs = build_builtin(entry["builtin"], _model_length(key, target_box), entry.get("cc_mm", PULL_CC), _crank(key))
     else:
         objs = _import_file(os.path.join(base, entry["file"]), entry)
     if entry.get("pick"):
@@ -663,6 +825,9 @@ def _carcass(group):
     return p
 
 
+PARTS = ("stay", "half", "link")  # what a hardware entry can add beside the part that moves
+
+
 def _drop_extra(obj, part):
     extra = bpy.data.objects.get(f"{obj.name} {part}")
     if extra is None:
@@ -685,18 +850,19 @@ def _restore(obj):
         bpy.data.objects.remove(twin, do_unlink=True)
     obj.hide_render = False
     obj.hide_viewport = False
-    for part in ("stay", "half"):
+    for part in PARTS:
         _drop_extra(obj, part)
 
 
-def swap_hardware(settings, base, scene, objects=None):
+def swap_hardware(settings, base, scene, objects=None, tag=""):
+    """`tag`: added to the model names, so one prototype can carry two models (a LEGRABOX
+    drawer's runners beside a TANDEM drawer's, both "HW slide under 500 mm")."""
     table = settings.get("hardware", {})
-    objects = list(objects or scene.objects)
+    # picked out first: the loop removes the models of an earlier pick
+    objects = [o for o in (objects or scene.objects) if stand_in(o) is not None and not o.get("handoff_detail")]
     done, unmapped = {}, set()
     for obj in objects:
         key = stand_in(obj)
-        if key is None or obj.get("handoff_detail"):
-            continue
         entry = find_entry(key, table)
         if entry is None:
             unmapped.add(key)
@@ -704,11 +870,11 @@ def swap_hardware(settings, base, scene, objects=None):
         if entry.get("standin"):
             _restore(obj)
             continue
-        for part in ("stay", "half"):
+        for part in PARTS:
             if not entry.get(part):
                 _drop_extra(obj, part)
         mirror = _hand(obj, entry)
-        coll = load_model(scene, key, entry, base, _local_box(obj), mirror)
+        coll = load_model(scene, key + tag, entry, base, _local_box(obj), mirror)
         if obj.type == "EMPTY" and obj.instance_type == "COLLECTION":
             # Scene Instancing on: the placement already shows a collection; point it at ours
             if not obj.get("handoff_stand_in"):
@@ -730,12 +896,13 @@ def swap_hardware(settings, base, scene, objects=None):
             twin.matrix_basis = obj.matrix_basis.copy()
             obj.hide_render = True
             obj.hide_viewport = True
-        for part in ("stay", "half"):
+        for part in PARTS:
             # a part that stays on the cabinet when the front opens (a hinge arm, a runner's
-            # cabinet profile), or travels half as far (a runner's carriage or middle member)
+            # cabinet profile), travels half as far (a runner's carriage or middle member), or
+            # reaches from the cabinet to the front (a hinge's levers)
             if not entry.get(part) or obj.parent is None:
                 continue
-            model = load_model(scene, f"{key}_{part}", {**entry, **entry[part]}, base, _local_box(obj), mirror)
+            model = load_model(scene, f"{key}{tag}_{part}", {**entry, **entry[part]}, base, _local_box(obj), mirror)
             extra = bpy.data.objects.get(f"{obj.name} {part}") or bpy.data.objects.new(f"{obj.name} {part}", None)
             if not extra.users_collection:
                 for c in obj.users_collection:
@@ -751,6 +918,15 @@ def swap_hardware(settings, base, scene, objects=None):
                 extra.parent = _carcass(obj.parent)
                 extra.matrix_parent_inverse = Matrix.Identity(4)
                 extra.matrix_world = obj.matrix_world.copy()
+                if part == "link":
+                    # from the arm's nose to the cup, wherever the door is
+                    nose = Vector((ARM_NOSE[0] - _crank(key), ARM_NOSE[1], 0)) * 0.001
+                    extra.matrix_world = obj.matrix_world @ Matrix.Translation(nose)
+                    reach = extra.constraints.new("STRETCH_TO")
+                    reach.target = bpy.data.objects.get(obj.name + " model") or obj
+                    reach.rest_length = LEVER_MM * 0.001
+                    reach.volume = "NO_VOLUME"
+                    reach.keep_axis = "PLANE_Z"
         done[key] = done.get(key, 0) + 1
     return {"swapped": done, "no_model": sorted(unmapped)}
 
@@ -765,6 +941,16 @@ def swap_hardware(settings, base, scene, objects=None):
 PULL_CC = 128.0  # Woodwork's pull: 128 mm between the screws
 
 
+ARM_NOSE = (7.5, 14.0)  # where a hinge's levers leave its arm, mm in the hinge's frame
+LEVER_MM = 40.0  # the levers as drawn; they stretch between the arm and the cup
+
+
+def _crank(key):
+    """How far a cranked hinge's arm steps toward the side, mm ("HW hinge crank 9.5"): 0 straight."""
+    m = re.search(r"crank[ _](\d+)", key or "")
+    return {"9": 9.5}.get(m.group(1), float(m.group(1))) if m else 0.0
+
+
 def _model_length(key, box):
     """A runner's length in metres for a built-in model: the stand-in's own, else the "22 in" or
     "500 mm" in its name, else 450 mm."""
@@ -775,6 +961,35 @@ def _model_length(key, box):
         value = float(m.group(1).replace("_", "."))
         return value * (0.0254 if m.group(2) == "in" else 0.001)
     return 0.45
+
+
+# the strip along a LEGRABOX side's foot, by the side's finish
+LBX_STRIP = {"orion grey": "anthrazit", "carbon black": "carbon black strip", "silk white": "pale grey",
+             "stainless steel": "orion grey strip"}
+
+
+def _satin(mat, brushed=False):
+    """A fine-grained satin powder coat, or stainless brushed lengthwise (along the side's Y):
+    a faint bump from noise, stretched for the brushing."""
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    b = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if b is None or any(n.type == "BUMP" for n in nodes):
+        return
+    coord = nodes.new("ShaderNodeTexCoord")
+    stretch = nodes.new("ShaderNodeMapping")
+    stretch.inputs["Scale"].default_value = (1.0, 0.004, 1.0) if brushed else (1.0, 1.0, 1.0)
+    noise = nodes.new("ShaderNodeTexNoise")
+    noise.inputs["Scale"].default_value = 2500.0 if brushed else 4000.0
+    noise.inputs["Detail"].default_value = 2.0
+    bump = nodes.new("ShaderNodeBump")
+    bump.inputs["Strength"].default_value = 0.12 if brushed else 0.05
+    bump.inputs["Distance"].default_value = 0.0002
+    links.new(coord.outputs["Object"], stretch.inputs["Vector"])
+    links.new(stretch.outputs["Vector"], noise.inputs["Vector"])
+    links.new(noise.outputs["Fac"], bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], b.inputs["Normal"])
+    if brushed and "Anisotropic" in b.inputs:
+        b.inputs["Anisotropic"].default_value = 0.6
 
 
 def _finish_material(name):
@@ -821,18 +1036,41 @@ def _cylinder(name, r, a, b, axis, finish, at=(0, 0), segments=32, smooth=True):
     return bpy.data.objects.new(name, me)
 
 
-def build_builtin(what, length=0.45, cc=PULL_CC):
+def build_builtin(what, length=0.45, cc=PULL_CC, crank=0.0):
     """The objects of built-in model `what` (not linked to any collection)."""
     L = length * 1000
+    if what.startswith("legrabox side"):
+        # LEGRABOX's side, plain (no maker's mark): a flat 12.8 mm double wall with a thin
+        # separate line along its top, a narrow strip along its foot and a cover cap at its front
+        # end, in the side's frame (x 0 its outer face, inboard -X; y 0 its front end, back +Y;
+        # z 0 its foot)
+        _, finish, h = (what.split(":") + ["orion grey", "90.5"])[:3]
+        h = float(h)
+        strip = LBX_STRIP.get(finish, "dark grey")
+        parts = [_box("side wall", -12.8, 0, 0, L, 12.5, h - 3.0, finish, 0.2),
+                 _box("top line", -12.8, -0.25, 0, L, h - 2.6, h, finish, 0.5),
+                 _box("foot strip", -12.8, -0.2, 0, L, 0, 12.1, strip, 0.3),
+                 _box("front cap", -12.0, 0.1, 0, 30, 0.6, 11.6, strip, 0.6)]
+        for o in parts:
+            _satin(o.data.materials[0], brushed=finish.startswith("stainless") and o.name != "front cap")
+        return parts
+    if what == "legrabox runner":  # inside the side: next to nothing shows
+        return [_box("drawer member", -4, 4, 10, L - 10, 1, 9, "zinc", 0.3)]
+    if what == "legrabox cabinet":  # the cabinet profile on the carcass side, below the drawer
+        return [_box("cabinet profile", -5, 5, 0, L - 5, -13, 0, "zinc", 0.4)]
     nickel, zinc, black, steel = "nickel", "zinc", "black plastic", "stainless steel"
     if what == "hinge cup":  # turns with the door: -Y out through the door, +X inboard
         return [_cylinder("cup", 17.5, -11.5, 0, "Y", nickel),
                 _cylinder("cup rim", 19.5, 0, 1.4, "Y", nickel),
                 _box("cup wings", -6, 4, 0, 1.6, -26, 26, nickel, 0.5),
-                _box("knuckle", -12, -2, 1, 9, -8, 8, nickel, 1.0)]
-    if what == "hinge arm":  # stays on the plate
-        return [_box("arm", -13.5, -3, 7, 50, -8.5, 8.5, nickel, 1.2),
-                _box("arm cap", -14, -4, 24, 46, -7.5, 7.5, "brushed nickel", 1.5)]
+                _cylinder("cup mouth", 13.5, 1.5, 1.8, "Y", black),
+                _cylinder("cup pin", 2.2, -10, 10, "Z", nickel, at=(0, 2))]
+    if what == "hinge arm":  # stays on the plate, stepped toward the side by its crank
+        return [_box("arm", 2 - crank, 13 - crank, ARM_NOSE[1] - 4, 54, -8.5, 8.5, nickel, 1.2),
+                _box("arm cap", 5 - crank, 14.5 - crank, 26, 50, -7.5, 7.5, "brushed nickel", 1.5)]
+    if what == "hinge levers":  # +Y from the arm's nose to the cup
+        return [_box("outer lever", 1.6, 3.4, 0, LEVER_MM, -7.5, 7.5, nickel, 0.5),
+                _box("inner lever", -3.4, -1.6, 0, LEVER_MM, -5, 5, nickel, 0.5)]
     if what == "plate":  # +Y off the side panel, X along the depth, Z up
         return [_box("plate body", -17, 17, 0, 8.5, -9, 9, zinc, 1.0),
                 _box("plate wings", -6, 6, 0, 2, -24, 24, zinc, 0.8)]
@@ -956,6 +1194,15 @@ def _is_front(obj):
         re.search(r"(Door(_[LR])?|_Front)$", name) is not None
 
 
+def _frame_parts(obj):
+    """A Shaker or glass front comes as separate boards: the one named after the front (its hinge
+    stile), then "..._stile" and "..._rail_top|bottom". The other boards of `obj`'s frame."""
+    name = _base_name(obj.name) + "_"
+    return [k for k in (obj.parent.children if obj.parent else []) if k.type == "MESH" and k is not obj
+            and _base_name(k.name).startswith(name)
+            and re.match(r"(stile|rail)", _base_name(k.name)[len(name):])]
+
+
 def _outward(obj, n):
     """The thin axis pointing away from the cabinet the front hangs on. Its own hinges or runners
     say so (their -Y points out); without any, away from the middle of the whole import."""
@@ -981,8 +1228,9 @@ def _usual_spot(obj, cc):
     edge, 100 mm from its top (a base door), its bottom (an upper) or at 1 m (a tall one), upright;
     a drawer front's in its middle, across. Returns (centre, along) or None."""
     n, across, up, t = _front_axes(obj)
-    pts = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
-    centre = sum(pts, Vector()) / 8
+    pts = [o.matrix_world @ Vector(c) for o in [obj] + _frame_parts(obj) for c in o.bound_box]
+    centre = sum((n0 * ((min(p.dot(n0) for p in pts) + max(p.dot(n0) for p in pts)) / 2)
+                  for n0 in (n, across, up)), Vector())
     lo_u, hi_u = min(p.dot(up) for p in pts), max(p.dot(up) for p in pts)
     if _base_name(obj.name).endswith("_Front"):
         return centre, across
@@ -1045,7 +1293,7 @@ def place_pulls(scene, pull, knob, base, where="holes", objects=None):
     for obj in [o for o in (objects or scene.objects) if _is_front(o)]:
         n, across, up, t = _front_axes(obj)
         out = _outward(obj, n)
-        holes = handle_holes(obj)
+        holes = [h for o in [obj] + _frame_parts(obj) for h in handle_holes(o)]
         pairs, singles = _pair_holes(holes)
         if not holes:
             report["fronts_without_holes"] += 1
@@ -1081,6 +1329,112 @@ def place_pulls(scene, pull, knob, base, where="holes", objects=None):
 
 
 # --------------------------------------------------------------------------------------------
+# LEGRABOX: Blum's metal box system, shown as its real sides
+# --------------------------------------------------------------------------------------------
+#
+# Woodwork draws a LEGRABOX drawer (slide type "metal box system") as a bought box: two plain
+# sides at one of the system's heights, a back and a bottom, no box front, on undermount
+# stand-ins ("HW slide under 500 mm"). The add-on knows it by that: sides of a LEGRABOX height
+# and no box front. It hides the two plain sides and puts the picked LEGRABOX side on each, the
+# right one the mirror image, and gives the drawer's runners LEGRABOX's own (hidden in the side,
+# a profile on the carcass). A saved choice is one side model in the side's frame (see
+# DRAFT_KINDS), with "heights": {"M": {"file": ...}, ...} for a file per height and "length_mm"
+# for the length it is drawn at (it is stretched to each drawer's).
+
+BOX_HEIGHTS = (("N", 66.5), ("M", 90.5), ("K", 128.5), ("C", 177.0), ("F", 241.0))
+LBX_RUNNER = {"builtin": "legrabox runner", "fit": "origin", "stay": {"builtin": "legrabox cabinet"}}
+
+
+def _box_letter(height_mm):
+    return next((letter for letter, h in BOX_HEIGHTS if abs(h - height_mm) < 1.0), None)
+
+
+def legrabox_drawers(scene):
+    """[(drawer group, [left, right side], [runner stand-ins], height letter)]."""
+    found = []
+    for g in scene.objects:
+        if g.type != "EMPTY" or g.get("handoff_rig") or stand_in(g) is not None:
+            continue
+        kids = list(g.children)
+        sides = [k for k in kids if k.type == "MESH" and re.search(r"_(Left|Right)$", _base_name(k.name))]
+        runners = [k for k in kids if stand_in(k) is not None and "under" in stand_in(k).lower()]
+        if len(sides) != 2 or not runners or any(_base_name(k.name).endswith("_Box_front") for k in kids):
+            continue
+        pts = [k.matrix_world @ Vector(c) for k in sides for c in k.bound_box]
+        up = runners[0].matrix_world.to_3x3().normalized().col[2]
+        letter = _box_letter((max(p.dot(up) for p in pts) - min(p.dot(up) for p in pts)) * 1000)
+        if letter:
+            found.append((g, sides, runners, letter))
+    return found
+
+
+def cv_legrabox(scene):
+    """Cabinet Vision (untested until a real export): the shop's LEGRABOX scripts build real parts
+    named "Legrabox Drw Side", "Legrabox Bmn 40kg", "Legrabox Front Piece", ... with materials whose
+    names carry the colour (Wte, Blk, Ogr, SS). Those parts get that finish, satin or brushed."""
+    parts = [o for o in scene.objects if o.type == "MESH" and "legrabox" in o.name.lower()]
+    _finishes(parts)
+    for o in parts:
+        for slot in o.material_slots:
+            if slot.material is not None and slot.material.use_nodes:
+                n = slot.material.name.lower()
+                _satin(slot.material, brushed="ss" in re.split(r"[^a-z]+", n) or "stainless" in n)
+    return len(parts)
+
+
+def place_legrabox(scene, entry, base):
+    """LEGRABOX sides on every LEGRABOX drawer (`entry` None: back to Woodwork's plain sides)."""
+    for o in [o for o in bpy.data.objects if o.get("handoff_box")]:
+        bpy.data.objects.remove(o, do_unlink=True)
+    for o in bpy.data.objects:
+        if o.get("handoff_box_hidden"):
+            o.hide_render = o.hide_viewport = False
+            del o["handoff_box_hidden"]
+    drawers = legrabox_drawers(scene)
+    report = {"drawers": len(drawers), "heights": sorted({d[3] for d in drawers}), "cv_parts": cv_legrabox(scene)}
+    if entry is None or not drawers:
+        return report
+    bpy.context.view_layer.update()
+    for g, sides, runners, letter in drawers:
+        R = runners[0].matrix_world.to_3x3().normalized()
+        to_local = R.transposed()
+        mid = sum((s.matrix_world @ Vector(c) for s in sides for c in s.bound_box), Vector()) / 16
+        for side in sides:
+            pts = [to_local @ (side.matrix_world @ Vector(c)) for c in side.bound_box]
+            lo = Vector([min(p[i] for p in pts) for i in range(3)])
+            hi = Vector([max(p[i] for p in pts) for i in range(3)])
+            outward = 1.0 if (lo.x + hi.x) / 2 > (to_local @ mid).x else -1.0
+            length = hi.y - lo.y
+            e = {**entry, **entry.get("heights", {}).get(letter, {})}
+            e.pop("heights", None)
+            e.pop("runner", None)
+            if e.get("builtin"):
+                e["builtin"] = f"{e['builtin']}:{dict(BOX_HEIGHTS)[letter]}"
+            key = f"legrabox_{letter}_{round(length * 1000)}_mm"
+            coll = load_model(scene, key, e, base, None)
+            inst = bpy.data.objects.new(f"{side.name} LEGRABOX", None)
+            for c in side.users_collection:
+                c.objects.link(inst)
+            inst.instance_type = "COLLECTION"
+            inst.instance_collection = coll
+            inst.empty_display_size = 0.01
+            inst["handoff_box"] = True
+            inst["handoff_detail"] = True
+            inst.parent = side
+            inst.matrix_parent_inverse = Matrix.Identity(4)
+            x = R.col[0] * outward  # the other side's is the mirror image
+            m = Matrix((x, R.col[1], R.col[2])).transposed().to_4x4()
+            m.translation = R @ Vector((hi.x if outward > 0 else lo.x, lo.y, lo.z))
+            stretch = length * 1000 / float(e["length_mm"]) if e.get("length_mm") and not e.get("builtin") else 1.0
+            inst.matrix_world = m @ Matrix.Diagonal(Vector((1.0, stretch, 1.0, 1.0)))
+            side.hide_render = side.hide_viewport = True
+            side["handoff_box_hidden"] = True
+        swap_hardware({"hardware": {"HW slide under *": entry.get("runner", LBX_RUNNER)}}, base, scene,
+                      objects=runners, tag=" legrabox")
+    return report
+
+
+# --------------------------------------------------------------------------------------------
 # The hardware picker: choices saved once, used on every job
 # --------------------------------------------------------------------------------------------
 #
@@ -1096,6 +1450,7 @@ def place_pulls(scene, pull, knob, base, where="holes", objects=None):
 #                                                              "collection": "Pull", "cc_mm": 160}}}}}}
 
 KINDS = [
+    ("legrabox", "LEGRABOX drawers", ["legrabox"]),
     ("hinge", "Hinge", ["HW hinge", "HW hinge crank *"]),
     ("plate", "Hinge plate", ["HW hinge plate"]),
     ("runner", "Side-mount runner", ["HW slide cabinet *", "HW slide middle *", "HW slide drawer *"]),
@@ -1105,10 +1460,17 @@ KINDS = [
 ]
 KIND_LABEL = {k: label for k, label, _ in KINDS}
 
-_HINGE = {"builtin": "hinge cup", "fit": "origin", "stay": {"builtin": "hinge arm"}}
+_HINGE = {"builtin": "hinge cup", "fit": "origin", "stay": {"builtin": "hinge arm"},
+          "link": {"builtin": "hinge levers"}}
+_ONYX = {**_HINGE, "finish": {"*": "onyx"}}
+_LBX = lambda colour: {"legrabox": {"builtin": "legrabox side:" + colour, "fit": "origin"}}
 BUILTIN_CHOICES = {
-    "hinge": {"Simple hinge": {"HW hinge": _HINGE, "HW hinge crank *": _HINGE}},
-    "plate": {"Simple plate": {"HW hinge plate": {"builtin": "plate", "fit": "origin"}}},
+    "legrabox": {"LEGRABOX, Orion grey": _LBX("orion grey"), "LEGRABOX, stainless": _LBX("stainless steel"),
+                 "LEGRABOX, Carbon black": _LBX("carbon black"), "LEGRABOX, Silk white": _LBX("silk white")},
+    "hinge": {"Simple hinge": {"HW hinge": _HINGE, "HW hinge crank *": _HINGE},
+              "Simple hinge, onyx black": {"HW hinge": _ONYX, "HW hinge crank *": _ONYX}},
+    "plate": {"Simple plate": {"HW hinge plate": {"builtin": "plate", "fit": "origin"}},
+              "Simple plate, onyx black": {"HW hinge plate": {"builtin": "plate", "fit": "origin", "finish": {"*": "onyx"}}}},
     "runner": {"Simple ball-bearing runner": {
         "HW slide cabinet *": {"builtin": "runner cabinet", "fit": "origin"},
         "HW slide middle *": {"builtin": "runner middle", "fit": "origin"},
@@ -1126,7 +1488,7 @@ BUILTIN_CHOICES = {
 def kind_of(key):
     """Which dropdown a hardware key belongs to ("HW slide under 21 in" -> "under")."""
     k = key.lower().replace("_", " ")
-    for word, kind in (("plate", "plate"), ("hinge", "hinge"), ("under", "under"), ("slide", "runner"),
+    for word, kind in (("legrabox", "legrabox"), ("plate", "plate"), ("hinge", "hinge"), ("under", "under"), ("slide", "runner"),
                        ("runner", "runner"), ("knob", "knob"), ("pull", "pull")):
         if word in k:
             return kind
@@ -1225,7 +1587,8 @@ def _choice_items(kind):
         if kind in ("pull", "knob"):
             found.append(("none", "None", "No " + KIND_LABEL[kind].lower() + "s"))
         else:
-            found.append(("standin", "Woodwork stand-in", "Keep Woodwork's plain stand-in"))
+            found.append(("standin", "Woodwork's own boxes" if kind == "legrabox" else "Woodwork stand-in",
+                          "Keep what Woodwork drew"))
         default = data.get("defaults", {}).get(kind)
         at = [i for i, f in enumerate(found) if f[0] == default]
         if at and at[0] >= start:
@@ -1277,6 +1640,9 @@ def picked_table(scene, overrides=None):
         if kind in ("pull", "knob"):
             e = chosen.get(kind) or next(iter(chosen.values()), None)
             pulls[kind] = None if (e is None or e.get("standin")) else e
+        elif kind == "legrabox":
+            e = chosen.get(kind) or next(iter(chosen.values()), None)
+            table["legrabox"] = None if (e is None or e.get("standin")) else e
         else:
             # a choice that leaves a pattern out (no cranked hinge saved): that stand-in stays
             for p in patterns:
@@ -1294,6 +1660,8 @@ def apply_picker(scene, overrides=None, kinds=None):
     if bpy.data.objects.get(CONTROL) is not None:
         scene.frame_set(scene.frame_start)  # fronts closed while parts are put on
     report = {"hardware": swap_hardware({"hardware": table}, base, scene)}
+    if kinds is None or {"legrabox", "under"} & set(kinds):
+        report["legrabox"] = place_legrabox(scene, table.get("legrabox"), base)
     if kinds is None or {"pull", "knob"} & set(kinds):
         pick = scene.handoff_pick
         where = pick.pulls_where if pick.is_property_set("pulls_where") else \
@@ -1330,12 +1698,15 @@ def draft_entry(draft):
         e["stay"] = {"pick": split(draft.stays)}
     if split(draft.half):
         e["half"] = {"pick": split(draft.half)}
-    if draft.kind in ("pull", "knob") and draft.kind == "pull":
+    if draft.kind == "pull":
         e["cc_mm"] = draft.cc
+    if draft.kind == "legrabox":
+        e["length_mm"] = draft.length
     return e
 
 
-DRAFT_KINDS = [("hinge", "Hinge", ""), ("plate", "Hinge plate", ""),
+DRAFT_KINDS = [("legrabox", "LEGRABOX side", "One side, drawn with x 0 its outer face (inboard -X), y 0 its front end, z 0 its foot"),
+               ("hinge", "Hinge", ""), ("plate", "Hinge plate", ""),
                ("runner cabinet", "Side runner: cabinet member", ""), ("runner middle", "Side runner: middle member", ""),
                ("runner drawer", "Side runner: drawer member", ""), ("under", "Undermount runner", ""),
                ("pull", "Pull", ""), ("knob", "Knob", "")]
@@ -1442,6 +1813,24 @@ def glass_material(kind, spec):
         b.inputs["Coat Roughness"].default_value = 0.02
     else:
         b.inputs["Transmission Weight"].default_value = 1.0
+        # daylight goes through the pane, as it does in a room: without this Cycles gives glass a
+        # solid shadow and the cabinet behind it stays black
+        light = nt.nodes.new("ShaderNodeLightPath")
+        light.location = (-250, 450)
+        either = nt.nodes.new("ShaderNodeMath")
+        either.location = (0, 350)
+        either.operation = "MAXIMUM"
+        clear = nt.nodes.new("ShaderNodeBsdfTransparent")
+        clear.location = (0, 150)
+        clear.inputs["Color"].default_value = b.inputs["Base Color"].default_value
+        mix = nt.nodes.new("ShaderNodeMixShader")
+        mix.location = (250, 150)
+        nt.links.new(light.outputs["Is Shadow Ray"], either.inputs[0])
+        nt.links.new(light.outputs["Is Diffuse Ray"], either.inputs[1])
+        nt.links.new(either.outputs[0], mix.inputs[0])
+        nt.links.new(b.outputs["BSDF"], mix.inputs[1])
+        nt.links.new(clear.outputs["BSDF"], mix.inputs[2])
+        nt.links.new(mix.outputs[0], out.inputs["Surface"])
         for attr, value in (("surface_render_method", "DITHERED"), ("use_raytrace_refraction", True),
                             ("use_screen_refraction", True)):
             if hasattr(mat, attr):
@@ -1523,7 +1912,12 @@ def _control(scene, frames):
     return ctrl
 
 
-def _drive(obj, path, index, ctrl, factor):
+# A rollout behind doors waits for them: its doors are fully open at this much of the way, and it
+# runs out over what's left.
+DOORS_FIRST = 0.6
+
+
+def _drive(obj, path, index, ctrl, factor, when="together"):
     obj.driver_remove(path, index)
     fc = obj.driver_add(path, index)
     d = fc.driver
@@ -1533,7 +1927,22 @@ def _drive(obj, path, index, ctrl, factor):
     v.type = "SINGLE_PROP"
     v.targets[0].id = ctrl
     v.targets[0].data_path = '["open"]'
-    d.expression = f"open * {factor:.6f}"
+    way = {"first": f"min(1, open / {DOORS_FIRST})",
+           "last": f"max(0, open - {DOORS_FIRST}) / {1 - DOORS_FIRST:.1f}"}.get(when, "open")
+    d.expression = f"{way} * {factor:.6f}"
+
+
+def _behind(inner, door, out):
+    """True when the points `inner` (a shut drawer) sit behind the shut `door`, so it must open first."""
+    side = out.cross(Vector((0, 0, 1))).normalized()
+    ends = lambda pts, a: (min(p.dot(a) for p in pts), max(p.dot(a) for p in pts))
+    if ends(inner, out)[1] > ends(door, out)[0] + 0.001:
+        return False
+    for a in (side, Vector((0, 0, 1))):
+        (a0, a1), (b0, b1) = ends(inner, a), ends(door, a)
+        if min(a1, b1) - max(a0, b0) < 0.005:
+            return False
+    return True
 
 
 def _frame(origin, y, z):
@@ -1597,14 +2006,16 @@ def _runner_length(runner, cfg):
     return float(cfg.get("runner_mm", 450)) / 1000
 
 
-def _rig_halves(scene, g, out, travel, ctrl):
+def _rig_halves(scene, g, out, travel, ctrl, when="together"):
     """A runner's carriage (a "half" part) runs out half as far as its drawer."""
-    for extra in [o for o in scene.objects if o.get("handoff_front") == g.name and o.get("handoff_part") == "half"
-                  and not o.get("handoff_rigged")]:
+    for extra in [o for o in scene.objects if o.get("handoff_front") == g.name and o.get("handoff_part") == "half"]:
+        if extra.get("handoff_rigged"):
+            _drive(extra.parent, "location", 1, ctrl, travel / 2, when)
+            continue
         f3, m3 = _hinge_pair(scene, _base_name(extra.name), extra.parent,
                              _frame(extra.matrix_world.translation, out, Vector((0, 0, 1))))
         _reparent(extra, m3)
-        _drive(m3, "location", 1, ctrl, travel / 2)
+        _drive(m3, "location", 1, ctrl, travel / 2, when)
         extra["handoff_rigged"] = True
 
 
@@ -1627,11 +2038,12 @@ def rig_fronts(settings, scene, objects=None):
     groups = [o for o in (objects or scene.objects) if o.type == "EMPTY" and o.children
               and not o.get("handoff_rig") and stand_in(o) is None]
     doors, drawers, notes = [], [], []
+    shut_doors, shut_drawers = [], []  # what stands where while everything is shut
     for g in groups:
         if g.get("handoff_rigged"):
             if "handoff_travel" in g:
                 # hardware picked again after rigging: a new carriage still runs out half way
-                _rig_halves(scene, g, Vector(g["handoff_out"]), g["handoff_travel"], ctrl)
+                _rig_halves(scene, g, Vector(g["handoff_out"]), g["handoff_travel"], ctrl, g.get("handoff_when", "together"))
             continue
         kids = list(g.children)
         cups = [k for k in kids if _kind(k, "hinge") and "plate" not in stand_in(k).lower()]
@@ -1661,6 +2073,7 @@ def rig_fronts(settings, scene, objects=None):
             _reparent(g, moving)
             # local Z of `fixed` is the hinge axis
             _drive(moving, "rotation_euler", 2, ctrl, turned)
+            shut_doors.append((pts, out, moving, turned))
             g["handoff_rigged"] = True
             right = (-out).cross(Vector((0, 0, 1)))
             doors.append({"door": _base_name(g.name), "hinges": len(cups),
@@ -1673,6 +2086,7 @@ def rig_fronts(settings, scene, objects=None):
                                         _frame(g.matrix_world.translation, out, Vector((0, 0, 1))))
             _reparent(g, moving)
             _drive(moving, "location", 1, ctrl, travel)
+            shut_drawers.append((g, _mesh_points(g), out, moving, travel))
             for r in runners:
                 if "middle" in stand_in(r).lower():
                     f2, m2 = _hinge_pair(scene, _base_name(r.name), g, _frame(r.matrix_world.translation, out, Vector((0, 0, 1))))
@@ -1686,8 +2100,777 @@ def rig_fronts(settings, scene, objects=None):
             g["handoff_travel"] = travel
             g["handoff_out"] = list(out)
             drawers.append({"drawer": _base_name(g.name), "travel_mm": round(travel * 1000)})
+    for g, inner, out, moving, travel in shut_drawers:
+        ahead = [d for d in shut_doors if inner and d[1].dot(out) > 0.99 and _behind(inner, d[0], out)]
+        if not ahead:
+            continue
+        g["handoff_when"] = "last"
+        _drive(moving, "location", 1, ctrl, travel, "last")
+        for m in g.children:  # middle members run out with it
+            if m.type == "EMPTY" and m.get("handoff_rig"):
+                for c in m.children:
+                    if c.get("handoff_rig") and c.animation_data:
+                        _drive(c, "location", 1, ctrl, -travel / 2, "last")
+        _rig_halves(scene, g, out, travel, ctrl, "last")
+        for _, _, m, turned in ahead:
+            _drive(m, "rotation_euler", 2, ctrl, turned, "first")
+        notes.append(f"{_base_name(g.name)} waits for its doors")
     bpy.context.view_layer.update()
     return {"doors": doors, "drawers": drawers, "control": CONTROL, "notes": notes}
+
+
+# --------------------------------------------------------------------------------------------
+# The material picker: a choice per material in the sidebar, instead of editing looks.json
+# --------------------------------------------------------------------------------------------
+#
+# "Find materials" lists the design's materials by the names SolidCraft gave them, with how many
+# boards use each. Each takes a photo (at its real size, grain as SolidCraft laid it), a material
+# already in this file, a material from any .blend (an asset library, a shop's wood library),
+# a plain colour, what looks.json says, or stays as exported. A row can be split so fronts or
+# drawer boxes get their own choice, and board edges can show plywood plies, MDF or a banding
+# colour. Sets of choices are saved in hardware.json in your hardware folder, so they work on
+# every job; photos and libraries are used from where they are and never copied.
+
+USES = [("keep", "Leave as exported", "Keep SolidCraft's colour", "BLANK1", 0),
+        ("photo", "Photo", "A wood photo at its real size, grain as SolidCraft laid it", "IMAGE_DATA", 1),
+        ("material", "Material", "A material already in this file", "MATERIAL", 2),
+        ("library", "From a .blend", "A material from any .blend file: an asset library, a shop wood library", "ASSET_MANAGER", 3),
+        ("color", "Plain colour", "Paint, MDF, laminate", "COLOR", 4),
+        ("looks", "As in looks.json", "What looks.json says for this material", "FILE", 5),
+        ("wood", "Ready-made", "One of the add-on's own woods, MDF or paint: no files needed", "NODE_TEXTURE", 6)]
+# the add-on's own looks, drawn by nodes at real size, so a first try needs no photos:
+# light and dark tone (sRGB hex), mm between grain lines, how wavy, roughness, edge to go with it
+WOODS = {
+    "birch_ply": ("Birch plywood", "#e3c99b", "#cfae7a", 14.0, 5.0, 0.55, "plies"),
+    "white_oak": ("White oak", "#c9a679", "#946d40", 7.0, 2.0, 0.5, "same"),
+    "red_oak": ("Red oak", "#c99472", "#8f5a3b", 7.0, 2.0, 0.5, "same"),
+    "maple": ("Maple", "#ecd9b4", "#d9bd8c", 12.0, 1.5, 0.45, "same"),
+    "cherry": ("Cherry", "#b4714a", "#86492b", 10.0, 1.5, 0.45, "same"),
+    "walnut": ("Walnut", "#7a5236", "#4a2d1c", 8.0, 2.0, 0.45, "same"),
+    "mdf": ("MDF", "#b08a62", "#9c774f", 0.0, 0.0, 0.8, "mdf"),
+    "white_paint": ("White paint", "#ecebe6", "#ecebe6", 0.0, 0.0, 0.4, "same"),
+    "black_paint": ("Black paint", "#1d1d1d", "#1d1d1d", 0.0, 0.0, 0.4, "same"),
+}
+WOOD_ITEMS = [(k, v[0], "", i) for i, (k, v) in enumerate(WOODS.items())]
+
+
+def guess_wood(base):
+    """The ready-made look a SolidCraft material name points to, or None."""
+    n = base.lower()
+    for words, key in ((("walnut",), "walnut"), (("cherry",), "cherry"), (("maple",), "maple"),
+                       (("red_oak", "red oak"), "red_oak"), (("oak",), "white_oak"),
+                       (("mdf",), "mdf"), (("birch", "plywood", "ply"), "birch_ply"),
+                       (("black",), "black_paint"), (("white", "paint", "lacquer"), "white_paint")):
+        if any(w in n for w in words):
+            return key
+    return None
+
+
+def _ready_made(nt, mapping, bsdf, look):
+    """Node wood at real size: `mapping` gives millimetres, grain along v."""
+    label, light, dark, pitch, wave, rough, _ = WOODS[look["wood"]]
+    bsdf.inputs["Roughness"].default_value = rough
+    if not pitch:
+        if light == dark:
+            bsdf.inputs["Base Color"].default_value = _rgb(light)
+            return
+        noise = nt.nodes.new("ShaderNodeTexNoise")
+        noise.location = (-400, 300)
+        noise.inputs["Scale"].default_value = 2.0  # fine speckle, a few per mm
+        nt.links.new(mapping.outputs["Vector"], noise.inputs["Vector"])
+        src = noise.outputs["Fac"]
+    else:
+        # grain lines: in units of `pitch` across u and 30 pitches along v, the line count across the
+        # board is u plus a slow noise (so lines wander and bunch up), then a sharp sine per line
+        stretch = nt.nodes.new("ShaderNodeMapping")
+        stretch.location = (-900, 300)
+        stretch.inputs["Scale"].default_value = (1.0 / pitch, 1.0 / (pitch * 30.0), 1.0)
+        nt.links.new(mapping.outputs["Vector"], stretch.inputs["Vector"])
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        sep.location = (-700, 450)
+        nt.links.new(stretch.outputs["Vector"], sep.inputs["Vector"])
+        wmap = nt.nodes.new("ShaderNodeMapping")  # lines bend over ~ 8 lines across, 45 cm along
+        wmap.location = (-900, 100)
+        wmap.inputs["Scale"].default_value = (1.0 / (pitch * 8.0), 1.0 / 450.0, 1.0)
+        nt.links.new(mapping.outputs["Vector"], wmap.inputs["Vector"])
+        warp = nt.nodes.new("ShaderNodeTexNoise")
+        warp.location = (-700, 250)
+        warp.inputs["Scale"].default_value = 1.0
+        warp.inputs["Detail"].default_value = 2.0
+        nt.links.new(wmap.outputs["Vector"], warp.inputs["Vector"])
+
+        def math(op, a, b, loc):
+            n = nt.nodes.new("ShaderNodeMath")
+            n.operation = op
+            n.location = loc
+            for k, v in enumerate((a, b)):
+                if isinstance(v, (int, float)):
+                    n.inputs[k].default_value = v
+                else:
+                    nt.links.new(v, n.inputs[k])
+            return n.outputs[0]
+
+        lines = math("MULTIPLY_ADD", warp.outputs["Fac"], wave, (-500, 300))  # fac*wave + ...
+        lines.node.inputs[2].default_value = 0.0
+        nt.links.new(sep.outputs["X"], lines.node.inputs[2])
+        ring = math("SINE", math("MULTIPLY", lines, 6.2832, (-350, 300)), 0.0, (-200, 300))
+        ring = math("POWER", math("MULTIPLY_ADD", ring, 0.5, (-50, 300)), 2.0, (100, 300))
+        ring.node.inputs[0].links[0].from_node.inputs[2].default_value = 0.5
+        streak = nt.nodes.new("ShaderNodeTexNoise")
+        streak.location = (-500, 0)
+        streak.inputs["Scale"].default_value = 3.0
+        streak.inputs["Detail"].default_value = 8.0
+        nt.links.new(stretch.outputs["Vector"], streak.inputs["Vector"])
+        mix = nt.nodes.new("ShaderNodeMix")
+        mix.location = (250, 300)
+        mix.blend_type = "MIX"
+        mix.inputs["Factor"].default_value = 0.3
+        nt.links.new(ring, mix.inputs["A"])
+        nt.links.new(streak.outputs["Fac"], mix.inputs["B"])
+        src = mix.outputs["Result"]
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.location = (50, 300)
+    ramp.color_ramp.elements[0].position = 0.25
+    ramp.color_ramp.elements[0].color = _rgb(light)
+    ramp.color_ramp.elements[1].position = 0.85
+    ramp.color_ramp.elements[1].color = _rgb(dark)
+    nt.links.new(src, ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+ROLES = [("all", "All", "Every board of this material"),
+         ("fronts", "Fronts", "Doors and drawer fronts, with their frames"),
+         ("boxes", "Drawer boxes", "Drawer sides, backs and bottoms"),
+         ("carcass", "Cabinets", "Everything else: carcasses, shelves, worktops")]
+EDGES = [("same", "Same as the face", "The photo or colour runs round the edge"),
+         ("plies", "Plywood plies", "Thin layers across the board's thickness"),
+         ("mdf", "MDF", "A fine, even brown core"),
+         ("band", "Banding colour", "An edge band in a colour of its own")]
+ROLE_LABEL = {k: label for k, label, _ in ROLES}
+
+
+def material_base(name):
+    """The material as SolidCraft named it: "Birch_plywood_Blender_3.001" -> "Birch_plywood"."""
+    return re.sub(r"(_Blender(_\d+)?)?(_(fronts|boxes|carcass))?(\.\d{3})?$", "", name)
+
+
+def material_label(base):
+    return re.sub(r"\s+", " ", base.replace("_", " ")).strip()
+
+
+def role_of(obj):
+    name = _base_name(obj.name)
+    if re.search(r"_Drawer_\d+_(Left|Right|Bottom|Box_back|Box_front)$", name):
+        return "boxes"
+    if re.search(r"(Door(_[LR])?|_Front)(_[A-Za-z]+)*$", name) and not name.endswith("_Box_front"):
+        return "fronts"
+    return "carcass"
+
+
+def _boards(scene):
+    """The design's own meshes: no hardware models, stand-ins, rig or glass."""
+    models = bpy.data.collections.get(MODELS)
+    skip = set(models.all_objects) if models else set()
+    return [o for o in scene.objects if o.type == "MESH" and o not in skip and stand_in(o) is None
+            and not o.get("handoff_detail") and not is_glass(o)]
+
+
+def _row(scene, base, role):
+    return next((r for r in scene.handoff_mats if r.base == base and r.role == role), None)
+
+
+def _slot_origin(obj, i):
+    """(SolidCraft's material name, its material) for slot `i`, remembered on the board the first
+    time, so a slot can go back after a material from a .blend took its place."""
+    rec = obj.get("handoff_bases")
+    rec = dict(rec) if rec else {}
+    got = rec.get(str(i))
+    orig = bpy.data.materials.get(got) if got else None
+    if orig is None:
+        orig = obj.material_slots[i].material
+        orig = bpy.data.materials.get(re.sub(r"_(fronts|boxes|carcass)$", "", orig.name)) or orig
+        rec[str(i)] = orig.name
+        obj["handoff_bases"] = rec
+        orig.use_fake_user = True  # kept, even while nothing shows it
+    return orig.get("handoff_base") or material_base(orig.name), orig
+
+
+def _unedge(obj):
+    """Edge faces back on the board's own material (before edges are given again)."""
+    slots = obj.material_slots
+    edges = {i for i, s in enumerate(slots) if s.material is not None and s.material.get("handoff_edge")}
+    if not edges:
+        return
+    main = next((i for i in range(len(slots)) if i not in edges), 0)
+    for p in obj.data.polygons:
+        if p.material_index in edges:
+            p.material_index = main
+    for i in sorted(edges, reverse=True):
+        if i > main:  # unused now; later slots move down, so take the faces' indices with them
+            for p in obj.data.polygons:
+                if p.material_index > i:
+                    p.material_index -= 1
+            obj.data.materials.pop(index=i)
+
+
+def find_materials(scene):
+    """Fills the list from the design, keeping choices already made. Returns the number of rows."""
+    counts = {}
+    for o in _boards(scene):
+        for i, s in enumerate(o.material_slots):
+            if s.material is not None and not s.material.get("handoff_edge"):
+                b, _ = _slot_origin(o, i)
+                counts.setdefault(b, set()).add(o.name)
+                break
+    settings, _ = _looks_settings(scene)
+    looks = settings.get("looks", {})
+    for base, users in sorted(counts.items()):
+        row = _row(scene, base, "all")
+        if row is None:
+            row = scene.handoff_mats.add()
+            row.base, row.role, row.label = base, "all", material_label(base)
+            wood = guess_wood(base)
+            if find_look(base, looks):
+                row.use = "looks"
+            elif wood:  # a first try with nothing to set up: the add-on's own look for that name
+                row.use, row.wood, row.edge = "wood", wood, WOODS[wood][6]
+        row.count = len(users)
+    for row in list(scene.handoff_mats):
+        if row.base not in counts:
+            scene.handoff_mats.remove(list(scene.handoff_mats).index(row))
+    return len(scene.handoff_mats)
+
+
+def _abspath(path, base=""):
+    path = bpy.path.abspath(path) if path.startswith("//") else path
+    return os.path.normpath(os.path.join(base, path)) if path else ""
+
+
+_LIB_NAMES = {}
+
+
+def library_materials(path):
+    """The material names in a .blend, read without loading it (cached)."""
+    path = _abspath(path)
+    if not os.path.isfile(path):
+        return []
+    stamp = os.path.getmtime(path)
+    if _LIB_NAMES.get(path, (None,))[0] != stamp:
+        with bpy.data.libraries.load(path, link=False, assets_only=False) as (src, _):
+            names = list(src.materials)
+        _LIB_NAMES[path] = (stamp, sorted(names))
+    return _LIB_NAMES[path][1]
+
+
+def _library_material(path, name):
+    """The material `name` from the .blend at `path`, appended once."""
+    path = _abspath(path)
+    for m in bpy.data.materials:
+        if m.get("handoff_library") == path and m.get("handoff_library_name") == name:
+            return m
+    with bpy.data.libraries.load(path, link=False) as (src, dst):
+        dst.materials = [name] if name in src.materials else []
+    if not dst.materials or dst.materials[0] is None:
+        raise ValueError(f"No material {name} in {path}")
+    m = dst.materials[0]
+    m["handoff_library"], m["handoff_library_name"] = path, name
+    return m
+
+
+def row_look(row, looks, looks_base):
+    """The look dict (looks.json's form) a row stands for, with its base folder; None to leave."""
+    if row.use == "photo" and row.photo:
+        look = {"color": _abspath(row.photo), "size_mm": [row.size[0], row.size[1]],
+                "grain": row.grain, "roughness_value": row.roughness}
+        if row.rough_photo:
+            look["roughness"] = _abspath(row.rough_photo)
+        if row.normal_photo:
+            look["normal"] = _abspath(row.normal_photo)
+        return look, ""
+    if row.use == "color":
+        c = [max(0.0, min(1.0, v)) for v in row.color]
+        srgb = [12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055 for v in c]
+        return {"rgb": "#%02x%02x%02x" % tuple(round(v * 255) for v in srgb), "roughness_value": row.roughness}, ""
+    if row.use == "wood":
+        return {"wood": row.wood, "size_mm": [1.0, 1.0], "grain": "vertical"}, ""
+    if row.use == "looks":
+        found = find_look(row.base, looks)
+        return (found[2], looks_base) if found else None
+    return None
+
+
+def _role_copy(obj, slot, mat, role):
+    """`mat` for this board's role only: a copy named after the role, made once."""
+    name = f"{mat.name}_{role}"
+    copy = bpy.data.materials.get(name)
+    if copy is None:
+        copy = mat.copy()
+        copy.name = name
+        copy["handoff_base"] = mat.get("handoff_base") or material_base(mat.name)
+    slot.material = copy
+    return copy
+
+
+def _edge_material(kind, colour):
+    name = {"plies": "Edge plywood plies", "mdf": "Edge MDF"}.get(kind, "Edge band %02x%02x%02x" % tuple(
+        round(max(0, min(1, v)) * 255) for v in colour))
+    mat = bpy.data.materials.get(name)
+    if mat is not None:
+        return mat
+    mat = bpy.data.materials.new(name)
+    mat["handoff_edge"] = True
+    mat.use_nodes = True
+    nt = mat.node_tree
+    b = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+    if kind == "band":
+        b.inputs["Base Color"].default_value = (*colour, 1.0)
+        b.inputs["Roughness"].default_value = 0.45
+        return mat
+    uv = nt.nodes.new("ShaderNodeUVMap")
+    uv.uv_map = EDGE_UV
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    nt.links.new(uv.outputs["UV"], sep.inputs["Vector"])
+    if kind == "plies":
+        # the V of the edge UVs is millimetres across the board: one ply about every 1.6 mm
+        mul = nt.nodes.new("ShaderNodeMath")
+        mul.operation = "MULTIPLY"
+        mul.inputs[1].default_value = 1 / 1.6
+        frac = nt.nodes.new("ShaderNodeMath")
+        frac.operation = "FRACT"
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.interpolation = "EASE"
+        e = ramp.color_ramp.elements
+        e[0].position, e[0].color = 0.0, (0.48, 0.33, 0.18, 1)
+        e[1].position, e[1].color = 0.18, (0.72, 0.56, 0.36, 1)
+        e3 = e.new(0.85)
+        e3.color = (0.68, 0.52, 0.33, 1)
+        nt.links.new(sep.outputs["Y"], mul.inputs[0])
+        nt.links.new(mul.outputs[0], frac.inputs[0])
+        nt.links.new(frac.outputs[0], ramp.inputs["Fac"])
+        nt.links.new(ramp.outputs["Color"], b.inputs["Base Color"])
+        b.inputs["Roughness"].default_value = 0.7
+    else:  # MDF: an even brown with a fine speckle
+        noise = nt.nodes.new("ShaderNodeTexNoise")
+        noise.inputs["Scale"].default_value = 3.0
+        noise.inputs["Detail"].default_value = 8.0
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].color = (0.33, 0.22, 0.13, 1)
+        ramp.color_ramp.elements[1].color = (0.45, 0.32, 0.2, 1)
+        nt.links.new(uv.outputs["UV"], noise.inputs["Vector"])
+        nt.links.new(noise.outputs["Fac"], ramp.inputs["Fac"])
+        nt.links.new(ramp.outputs["Color"], b.inputs["Base Color"])
+        b.inputs["Roughness"].default_value = 0.8
+    return mat
+
+
+EDGE_UV = "Handoff edges"
+
+
+def put_edges(obj, mat, kind, colour):
+    """Gives the board's edge faces of `mat` their own material. Returns faces changed."""
+    me = obj.data
+    n, _, _, _ = _front_axes(obj)
+    if not me.polygons:
+        return 0
+    index = [i for i, s in enumerate(obj.material_slots) if s.material == mat]
+    edge = _edge_material(kind, colour)
+    if edge.name not in [s.material.name for s in obj.material_slots if s.material]:
+        me.materials.append(edge)
+    e_index = [i for i, s in enumerate(obj.material_slots) if s.material == edge][0]
+    uv = me.uv_layers.get(EDGE_UV) or me.uv_layers.new(name=EDGE_UV)
+    active = me.uv_layers.active_index
+    mw, m3 = obj.matrix_world, obj.matrix_world.to_3x3()
+    unit = _unit_mm()
+    done = 0
+    for p in me.polygons:
+        if p.material_index not in index or abs((m3 @ p.normal).normalized().dot(n)) > 0.3:
+            continue
+        co = [mw @ me.vertices[v].co for v in p.vertices]
+        along = max((co[i] - co[i - 1] for i in range(len(co))), key=lambda e: e.length - abs(e.normalized().dot(n)) * e.length)
+        along = (along - n * along.dot(n)).normalized()
+        for li, c in zip(p.loop_indices, co):
+            uv.data[li].uv = (c.dot(along) * unit, c.dot(n) * unit)
+        p.material_index = e_index
+        done += 1
+    me.uv_layers.active_index = active
+    return done
+
+
+def apply_material_picker(scene):
+    """Puts every row's choice on the design's boards. Returns a report dict."""
+    settings, looks_base = _looks_settings(scene)
+    looks = settings.get("looks", {})
+    boards = _boards(scene)
+    lay_uvs(boards)
+    # 1. which row each board's material follows, and role copies where a role has its own row
+    # every pass starts from what SolidCraft gave each board, so any choice can be changed again
+    chosen = {}  # material -> row
+    for o in boards:
+        role = role_of(o)
+        _unedge(o)
+        for i, s in enumerate(o.material_slots):
+            if s.material is None or s.material.get("handoff_edge"):
+                continue
+            base, orig = _slot_origin(o, i)
+            row = _row(scene, base, role)
+            if row is not None:
+                m = _role_copy(o, s, orig, role)
+            else:
+                s.material = m = orig
+                row = _row(scene, base, "all")
+            if row is not None:
+                chosen.setdefault(m, row)
+    # 2. each material's look
+    report = {"photos": 0, "woods": 0, "colours": 0, "materials": 0, "edges": 0, "left": 0}
+    by_name = {}
+    for m, row in chosen.items():
+        if row.use in ("material", "library"):
+            try:
+                new = row.material if row.use == "material" else _library_material(row.library, row.library_material)
+            except Exception as e:
+                report.setdefault("errors", []).append(str(e))
+                continue
+            if new is None:
+                continue
+            for o in boards:
+                for s in o.material_slots:
+                    if s.material == m:
+                        s.material = new
+            report["materials"] += 1
+            m = new
+        else:
+            got = row_look(row, looks, looks_base)
+            if got is None:
+                report["left"] += 1
+                continue
+            by_name[m.name] = got
+        if row.edge != "same":
+            for o in boards:
+                if any(s.material == m for s in o.material_slots):
+                    report["edges"] += put_edges(o, m, row.edge, row.edge_color)
+    if by_name:
+        looks_now = {name: look for name, (look, _) in by_name.items()}
+        seeds = {}
+        if getattr(scene, "handoff_match", False):
+            seeds, _ = match_fronts(boards, looks_now)
+        for name, (look, base) in by_name.items():
+            mat = bpy.data.materials[name]
+            users = [o for o in boards if any(s.material == mat for s in o.material_slots)]
+            scale_uv = (1.0, 1.0)
+            if "color" in look or "wood" in look:
+                mm = mm_per_uv(users, mat)
+                if mm is None:
+                    report.setdefault("no_uvs", []).append(name)
+                    continue
+                size = look.get("size_mm", [600, 600])
+                scale_uv = (mm[0] / float(size[0]), mm[1] / float(size[1]))
+                fix_edge_uvs(users, mat, mm)
+            uv_name = users[0].data.uv_layers[0].name if users and users[0].data.uv_layers else None
+            kind = rebuild(mat, look, base, scale_uv, uv_name, seeds.get(name))
+            report[{"photo": "photos", "wood": "woods"}.get(kind, "colours")] += 1
+    return report
+
+
+def row_to_dict(row, folder):
+    d = {k: getattr(row, k) for k in ("base", "role", "use", "grain", "roughness", "edge", "wood")}
+    d["size"] = list(row.size)
+    d["color"] = list(row.color)
+    d["edge_color"] = list(row.edge_color)
+    for k in ("photo", "rough_photo", "normal_photo", "library"):
+        v = _abspath(getattr(row, k))
+        if v:
+            try:
+                rel = os.path.relpath(v, folder)
+                v = rel.replace("\\", "/") if not rel.startswith("..") else v
+            except ValueError:
+                pass
+        d[k] = v
+    d["library_material"] = row.library_material
+    d["material"] = row.material.name if row.material else ""
+    return d
+
+
+def dict_to_row(row, d, folder):
+    for k in ("base", "role", "use", "grain", "roughness", "edge", "wood", "library_material"):
+        if k in d:
+            setattr(row, k, d[k])
+    for k in ("size", "color", "edge_color"):
+        if k in d:
+            setattr(row, k, d[k])
+    for k in ("photo", "rough_photo", "normal_photo", "library"):
+        v = d.get(k, "")
+        setattr(row, k, os.path.normpath(os.path.join(folder, v)) if v and not os.path.isabs(v) else v)
+    row.material = bpy.data.materials.get(d.get("material", "")) if d.get("material") else None
+    row.label = material_label(row.base) + ("" if row.role == "all" else " · " + ROLE_LABEL[row.role].lower())
+
+
+def save_material_set(scene, name):
+    lib = load_library()
+    folder = os.path.dirname(library_path())
+    lib.setdefault("material_sets", {})[name] = [row_to_dict(r, folder) for r in scene.handoff_mats if r.use != "keep"]
+    save_library(lib)
+
+
+def load_material_set(scene, name):
+    """Puts a saved set's choices on the rows of the materials it names (others stay)."""
+    data = load_library().get("material_sets", {}).get(name, [])
+    folder = os.path.dirname(library_path())
+    hit = 0
+    for d in data:
+        if not any(r.base == d.get("base") and r.role == "all" for r in scene.handoff_mats):
+            continue  # a material this design doesn't have
+        row = _row(scene, d["base"], d.get("role", "all")) or scene.handoff_mats.add()
+        dict_to_row(row, d, folder)
+        hit += 1
+    return hit
+
+
+def _set_items(self, context):
+    try:
+        names = sorted(load_library().get("material_sets", {}))
+    except Exception:
+        names = []
+    items = [(n, n, "Saved material set", _stable(n)) for n in names] or [("", "(none saved yet)", "", 0)]
+    _ENUM_CACHE["material_sets"] = items
+    return items
+
+
+def _library_items(self, context):
+    names = library_materials(self.library) if self.library else []
+    items = [(n, n, "", _stable(n)) for n in names] or [("", "(pick a .blend)", "", 0)]
+    _ENUM_CACHE[("lib", self.as_pointer())] = items
+    return items
+
+
+class HandoffMat(bpy.types.PropertyGroup):
+    base: bpy.props.StringProperty()
+    label: bpy.props.StringProperty()
+    count: bpy.props.IntProperty()
+    role: bpy.props.EnumProperty(items=ROLES, default="all")
+    use: bpy.props.EnumProperty(name="Use", items=USES, default="keep")
+    photo: bpy.props.StringProperty(name="Photo", subtype="FILE_PATH")
+    size: bpy.props.FloatVectorProperty(name="Real size (mm)", size=2, default=(600.0, 1200.0), min=1.0,
+                                        description="How wide and how high the photo is in real life")
+    grain: bpy.props.EnumProperty(name="Grain runs", default="vertical",
+                                  items=[("vertical", "Along the photo's height", ""),
+                                         ("horizontal", "Along the photo's width", "")])
+    rough_photo: bpy.props.StringProperty(name="Roughness photo", subtype="FILE_PATH")
+    normal_photo: bpy.props.StringProperty(name="Normal photo", subtype="FILE_PATH")
+    roughness: bpy.props.FloatProperty(name="Roughness", default=0.6, min=0.0, max=1.0)
+    material: bpy.props.PointerProperty(name="Material", type=bpy.types.Material)
+    library: bpy.props.StringProperty(name=".blend", subtype="FILE_PATH")
+    library_material: bpy.props.StringProperty(name="Material")
+    library_pick: bpy.props.EnumProperty(name="Material", items=_library_items,
+                                         update=lambda self, ctx: setattr(self, "library_material", self.library_pick))
+    color: bpy.props.FloatVectorProperty(name="Colour", subtype="COLOR", size=3, default=(0.8, 0.8, 0.78), min=0, max=1)
+    wood: bpy.props.EnumProperty(name="Look", items=WOOD_ITEMS, default="birch_ply")
+    more: bpy.props.BoolProperty(name="More settings", default=False)
+    edge: bpy.props.EnumProperty(name="Board edges", items=EDGES, default="same")
+    edge_color: bpy.props.FloatVectorProperty(name="Band colour", subtype="COLOR", size=3, default=(0.7, 0.6, 0.45), min=0, max=1)
+
+
+def _thumb(row):
+    """An icon for the row: the photo, the material's preview, or none."""
+    try:
+        if row.use == "photo" and row.photo and os.path.isfile(_abspath(row.photo)):
+            img = bpy.data.images.load(_abspath(row.photo), check_existing=True)
+            img.preview_ensure()
+            return img.preview.icon_id
+        mat = row.material if row.use == "material" else None
+        if mat is not None:
+            mat.preview_ensure()
+            return mat.preview.icon_id
+    except Exception:
+        pass
+    return 0
+
+
+class HANDOFF_UL_materials(bpy.types.UIList):
+    def draw_item(self, context, layout, data, item, icon, active_data, active_propname, index=0):
+        row = layout.row(align=True)
+        thumb = _thumb(item)
+        if item.use == "color":
+            sw = row.row()
+            sw.scale_x = 0.35
+            sw.prop(item, "color", text="")
+        elif thumb:
+            row.label(text="", icon_value=thumb)
+        else:
+            row.label(text="", icon=next(u[3] for u in USES if u[0] == item.use))
+        row.label(text=item.label or material_label(item.base))
+        sub = row.row()
+        sub.alignment = "RIGHT"
+        if item.role == "all":
+            sub.label(text=f"{item.count} boards")
+        sub.label(text=next(u[1] for u in USES if u[0] == item.use))
+
+
+class HANDOFF_OT_find_materials(bpy.types.Operator):
+    bl_idname = "handoff.find_materials"
+    bl_label = "Find materials in the design"
+    bl_description = "List the design's materials by their own names, with how many boards use each"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        n = find_materials(context.scene)
+        self.report({"INFO"}, f"{n} materials")
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_apply_materials(bpy.types.Operator):
+    bl_idname = "handoff.apply_materials"
+    bl_label = "Put the materials on"
+    bl_description = "Give every listed material its choice"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        try:
+            if not len(context.scene.handoff_mats):
+                find_materials(context.scene)  # nothing listed yet: list and guess first
+            rep = apply_material_picker(context.scene)
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        msg = f"{rep['woods']} ready-made, {rep['photos']} photos, {rep['colours']} colours, {rep['materials']} materials"
+        if rep["edges"]:
+            msg += f", {rep['edges']} edge faces"
+        if rep.get("errors"):
+            msg += "; " + "; ".join(rep["errors"][:2])
+        self.report({"WARNING"} if rep.get("errors") else {"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_split_material(bpy.types.Operator):
+    bl_idname = "handoff.split_material"
+    bl_label = "Different for"
+    bl_description = "Give this material a separate choice on these parts only"
+    bl_options = {"REGISTER", "UNDO"}
+    role: bpy.props.EnumProperty(items=ROLES[1:])
+
+    def execute(self, context):
+        sc = context.scene
+        src = sc.handoff_mats[sc.handoff_mat_index]
+        if _row(sc, src.base, self.role) is None:
+            row = sc.handoff_mats.add()
+            folder = os.path.dirname(library_path())
+            dict_to_row(row, {**row_to_dict(src, folder), "role": self.role}, folder)
+            sc.handoff_mat_index = len(sc.handoff_mats) - 1
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_remove_split(bpy.types.Operator):
+    bl_idname = "handoff.remove_split"
+    bl_label = "Same as the rest"
+    bl_description = "Drop this separate choice: these parts follow the material's main choice again"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        sc = context.scene
+        if sc.handoff_mats[sc.handoff_mat_index].role != "all":
+            sc.handoff_mats.remove(sc.handoff_mat_index)
+            sc.handoff_mat_index = max(0, sc.handoff_mat_index - 1)
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_save_material_set(bpy.types.Operator):
+    bl_idname = "handoff.save_material_set"
+    bl_label = "Save set"
+    bl_description = "Keep these choices under a name, for other jobs (in your hardware folder)"
+    name: bpy.props.StringProperty(name="Name")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self)
+
+    def execute(self, context):
+        if not self.name.strip():
+            return {"CANCELLED"}
+        save_material_set(context.scene, self.name.strip())
+        context.scene.handoff_mat_set = self.name.strip()
+        self.report({"INFO"}, f"Saved {self.name.strip()} in {library_path()}")
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_load_material_set(bpy.types.Operator):
+    bl_idname = "handoff.load_material_set"
+    bl_label = "Use set"
+    bl_description = "Put the picked set's choices on the materials of this design that it names"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        sc = context.scene
+        if not len(sc.handoff_mats):
+            find_materials(sc)
+        n = load_material_set(sc, sc.handoff_mat_set)
+        self.report({"INFO"}, f"{n} choices from {sc.handoff_mat_set}")
+        return {"FINISHED"}
+
+
+class HANDOFF_PT_materials(bpy.types.Panel):
+    bl_label = "Materials"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Handoff"
+    bl_parent_id = "HANDOFF_PT_panel"
+
+    def draw(self, context):
+        sc = context.scene
+        col = self.layout.column()
+        col.operator(HANDOFF_OT_find_materials.bl_idname, icon="VIEWZOOM")
+        if not len(sc.handoff_mats):
+            col.label(text="Lists the design's materials and guesses a look for each.", icon="INFO")
+            return
+        col.template_list("HANDOFF_UL_materials", "", sc, "handoff_mats", sc, "handoff_mat_index", rows=4)
+        if 0 <= sc.handoff_mat_index < len(sc.handoff_mats):
+            row = sc.handoff_mats[sc.handoff_mat_index]
+            box = col.box()
+            box.label(text=row.label or material_label(row.base))
+            box.prop(row, "use", text="")
+            if row.use == "wood":
+                box.prop(row, "wood", text="")
+            elif row.use == "photo":
+                box.prop(row, "photo")
+                split = box.split(factor=0.3)
+                thumb = _thumb(row)
+                if thumb:
+                    split.template_icon(icon_value=thumb, scale=4.0)
+                else:
+                    split.label(text="")
+                sub = split.column()
+                sub.label(text="Real size of the photo (mm):")
+                sub.prop(row, "size", text="")
+                sub.prop(row, "grain", text="")
+            elif row.use == "material":
+                box.template_ID(row, "material")
+                if row.material:
+                    box.template_preview(row.material, show_buttons=False)
+            elif row.use == "library":
+                box.prop(row, "library")
+                box.prop(row, "library_pick")
+            elif row.use == "color":
+                box.prop(row, "color")
+            if row.use != "keep":
+                box.prop(row, "edge")
+                if row.edge == "band":
+                    box.prop(row, "edge_color")
+            box.prop(row, "more", icon="TRIA_DOWN" if row.more else "TRIA_RIGHT", emboss=False)
+            if row.more:
+                if row.use == "photo":
+                    box.prop(row, "rough_photo")
+                    box.prop(row, "normal_photo")
+                if row.use in ("photo", "color") and not (row.use == "photo" and row.rough_photo):
+                    box.prop(row, "roughness")
+                if row.role == "all":
+                    box.label(text="A different choice for some boards:")
+                    r = box.row(align=True)
+                    r.operator(HANDOFF_OT_split_material.bl_idname, text="Fronts").role = "fronts"
+                    r.operator(HANDOFF_OT_split_material.bl_idname, text="Drawer boxes").role = "boxes"
+                    r.operator(HANDOFF_OT_split_material.bl_idname, text="Cabinets").role = "carcass"
+            if row.role != "all":
+                box.operator(HANDOFF_OT_remove_split.bl_idname, icon="X")
+        col.operator(HANDOFF_OT_apply_materials.bl_idname, icon="CHECKMARK")
+        r = col.row(align=True)
+        r.label(text="Sets:")
+        r.prop(sc, "handoff_mat_set", text="")
+        r.operator(HANDOFF_OT_load_material_set.bl_idname, text="", icon="IMPORT")
+        r.operator(HANDOFF_OT_save_material_set.bl_idname, text="", icon="FILE_TICK")
 
 
 def apply_all(path, scene=None):
@@ -1698,7 +2881,11 @@ def apply_all(path, scene=None):
     if path and not scene.handoff_looks_path:
         scene.handoff_looks_path = path
     report = {}
-    if settings.get("looks"):
+    if not len(scene.handoff_mats) and not settings.get("looks"):
+        find_materials(scene)  # first Apply on a new import: the woods its names point to
+    if any(r.use != "keep" for r in scene.handoff_mats):
+        report["materials"] = apply_material_picker(scene)  # the sidebar's choices, looks.json's among them
+    elif settings.get("looks"):
         report["looks"] = apply_looks(path, list(scene.objects))
     report["glass"] = apply_glass(settings, scene)
     report["fronts"] = rig_fronts(settings, scene)
@@ -1754,6 +2941,8 @@ class HANDOFF_OT_apply_looks(_Step):
         edges = sum(a.get("edges_fixed", 0) for a in rep["applied"])
         if edges:
             msg += f" ({edges} board edges given room for the photo)"
+        if rep["matched"]:
+            msg += f"; grain runs on across {len(rep['matched'])} sets of fronts"
         names = _untouched(rep["untouched"])
         if names:
             msg += "; no look named for: " + ", ".join(names[:6]) + (" ..." if len(names) > 6 else "")
@@ -1949,7 +3138,9 @@ class HANDOFF_OT_make_default(bpy.types.Operator):
 
 CLASSES = (HANDOFF_OT_make_default, HANDOFF_OT_apply_looks, HANDOFF_OT_hardware, HANDOFF_OT_glass, HANDOFF_OT_fronts, HANDOFF_OT_all,
            HANDOFF_OT_open_model, HANDOFF_OT_try_draft, HANDOFF_OT_save_draft, HANDOFF_OT_delete_choice,
-           HANDOFF_OT_keep_looks)
+           HANDOFF_OT_keep_looks, HANDOFF_UL_materials, HANDOFF_OT_find_materials, HANDOFF_OT_apply_materials,
+           HANDOFF_OT_split_material, HANDOFF_OT_remove_split, HANDOFF_OT_save_material_set,
+           HANDOFF_OT_load_material_set)
 
 
 class HandoffPick(bpy.types.PropertyGroup):
@@ -1957,6 +3148,7 @@ class HandoffPick(bpy.types.PropertyGroup):
     plate: bpy.props.EnumProperty(name="Hinge plate", items=_choice_items("plate"))
     runner: bpy.props.EnumProperty(name="Side-mount runner", items=_choice_items("runner"))
     under: bpy.props.EnumProperty(name="Undermount runner", items=_choice_items("under"))
+    legrabox: bpy.props.EnumProperty(name="LEGRABOX drawers", items=_choice_items("legrabox"))
     pull: bpy.props.EnumProperty(name="Pull", items=_choice_items("pull"))
     knob: bpy.props.EnumProperty(name="Knob", items=_choice_items("knob"))
     pulls_where: bpy.props.EnumProperty(
@@ -1986,6 +3178,8 @@ class HandoffDraft(bpy.types.PropertyGroup):
                                                      ("-x", "-X faces the cabinet side", "The other side gets the mirror image")])
     lighten: bpy.props.FloatProperty(name="Keep", description="Share of the triangles kept (1 = all)", default=1.0, min=0.05, max=1.0)
     cc: bpy.props.FloatProperty(name="Screw spacing (mm)", default=PULL_CC, min=1)
+    length: bpy.props.FloatProperty(name="Drawn length (mm)", default=500.0, min=1,
+                                    description="The side's length in the file; each drawer's side is stretched to its own")
 
 
 class HandoffPrefs(bpy.types.AddonPreferences):
@@ -2017,6 +3211,7 @@ class HANDOFF_PT_panel(bpy.types.Panel):
     def draw(self, context):
         col = self.layout.column()
         col.prop(context.scene, "handoff_looks_path", text="looks.json")
+        col.prop(context.scene, "handoff_match")
         col.operator(HANDOFF_OT_all.bl_idname, icon="CHECKMARK")
         col.separator()
         for cls, icon in ((HANDOFF_OT_apply_looks, "TEXTURE"), (HANDOFF_OT_glass, "MATERIAL"), (HANDOFF_OT_fronts, "ANIM")):
@@ -2081,21 +3276,31 @@ class HANDOFF_PT_new(bpy.types.Panel):
             col.prop(d, "hand")
         if d.kind == "pull":
             col.prop(d, "cc")
+        if d.kind == "legrabox":
+            col.prop(d, "length")
         col.prop(d, "lighten", slider=True)
         row = col.row(align=True)
         row.operator(HANDOFF_OT_try_draft.bl_idname, icon="PLAY")
         row.operator(HANDOFF_OT_save_draft.bl_idname, icon="FILE_TICK")
 
 
-PANELS = (HANDOFF_PT_panel, HANDOFF_PT_hardware, HANDOFF_PT_new)
+PANELS = (HANDOFF_PT_panel, HANDOFF_PT_materials, HANDOFF_PT_hardware, HANDOFF_PT_new)
 
 
 def register():
     bpy.utils.register_class(HandoffPrefs)
     bpy.utils.register_class(HandoffPick)
     bpy.utils.register_class(HandoffDraft)
+    bpy.utils.register_class(HandoffMat)
+    bpy.types.Scene.handoff_mats = bpy.props.CollectionProperty(type=HandoffMat)
+    bpy.types.Scene.handoff_mat_index = bpy.props.IntProperty()
+    bpy.types.Scene.handoff_mat_set = bpy.props.EnumProperty(name="Material set", items=_set_items)
     bpy.types.Scene.handoff_looks_path = bpy.props.StringProperty(
         name="looks.json", subtype="FILE_PATH", default="")
+    bpy.types.Scene.handoff_match = bpy.props.BoolProperty(
+        name="Grain-matched fronts", default=False,
+        description="Run the wood on across fronts that would be cut from one sheet: down a drawer stack, across a "
+                    "pair of doors, and from a tall's lower doors to its upper ones. Press the button again after changing it")
     bpy.types.Scene.handoff_pick = bpy.props.PointerProperty(type=HandoffPick)
     bpy.types.Scene.handoff_draft = bpy.props.PointerProperty(type=HandoffDraft)
     for cls in CLASSES + PANELS:
@@ -2107,7 +3312,12 @@ def unregister():
         bpy.utils.unregister_class(cls)
     del bpy.types.Scene.handoff_draft
     del bpy.types.Scene.handoff_pick
+    del bpy.types.Scene.handoff_match
     del bpy.types.Scene.handoff_looks_path
+    del bpy.types.Scene.handoff_mat_set
+    del bpy.types.Scene.handoff_mat_index
+    del bpy.types.Scene.handoff_mats
+    bpy.utils.unregister_class(HandoffMat)
     bpy.utils.unregister_class(HandoffDraft)
     bpy.utils.unregister_class(HandoffPick)
     bpy.utils.unregister_class(HandoffPrefs)

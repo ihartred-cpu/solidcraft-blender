@@ -119,7 +119,7 @@ pub fn textures(params: &Value, run: &mut Run) -> Result<Value, String> {
         };
         let (min, max) = (&b["bounds"]["min"], &b["bounds"]["max"]);
         let size = [0, 1, 2].map(|i| max[i].as_f64().unwrap_or(0.0) - min[i].as_f64().unwrap_or(0.0));
-        let (plane, turn) = plane_and_turn(size, upright);
+        let (plane, turn) = plane_and_turn(size, upright && !is_drawer_box(name));
         let mut surf = json!({"id": surface, "body_index": b["ordinal"], "body_name": name, "plane": plane, "scale": scale});
         if turn != 0.0 {
             surf["rotation_rad"] = json!(turn);
@@ -146,6 +146,18 @@ pub fn textures(params: &Value, run: &mut Run) -> Result<Value, String> {
 
 /// The zinc of plated hinges, slides and fittings.
 pub const ZINC: &str = "#a9aeb4";
+
+/// A side, front or back of a Woodwork drawer or rollout box ("Base Drawer 1 Left", "Base Drawer 2
+/// Box front"): its grain always runs lengthwise. The front on show ("Base Drawer 1 Front") is not one.
+pub fn is_drawer_box(name: &str) -> bool {
+    let name = name.split(" (").next().unwrap_or(name);
+    let Some(unit) = [" Left", " Right", " Box front", " Box back"].iter().find_map(|end| name.strip_suffix(end)) else {
+        return false;
+    };
+    let mut words = unit.rsplit(' ');
+    let numbered = words.next().is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit()));
+    numbered && matches!(words.next(), Some("Drawer" | "Rollout"))
+}
 
 /// A Woodwork fitting: its bodies are named `HW ...`.
 pub fn is_hardware(name: &str) -> bool {
@@ -212,6 +224,18 @@ mod tests {
         assert_eq!(plane_and_turn([596.0, 18.0, 150.0], true).1, std::f64::consts::FRAC_PI_2);
         // a shelf lies flat, so upright changes nothing
         assert_eq!(plane_and_turn([564.0, 300.0, 18.0], true), plane_and_turn([564.0, 300.0, 18.0], false));
+    }
+
+    #[test]
+    fn drawer_boxes_keep_their_grain_lengthwise() {
+        for part in ["Left", "Right", "Box front", "Box back"] {
+            assert!(is_drawer_box(&format!("Base Drawer 1 {part}")));
+            assert!(is_drawer_box(&format!("Drawers L Drawer 2.1 {part}")));
+            assert!(is_drawer_box(&format!("Base Rollout 1 {part}")));
+        }
+        for name in ["Base Drawer 1 Front", "Base Drawer 1 Bottom", "Base Side L", "Bench Left", "Base Box back", "Drawer 1"] {
+            assert!(!is_drawer_box(name), "{name}");
+        }
     }
 
     #[test]

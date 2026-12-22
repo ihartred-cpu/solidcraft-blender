@@ -3,6 +3,7 @@
 import math
 import os
 import random
+import re
 import tempfile
 
 import bpy
@@ -219,6 +220,156 @@ def detail_target(stage, all_parts, toward, distance):
     return best(spots)[1], "corner"
 
 
+def openness(stage, points, camera):
+    """The share of `points` that nothing stands in front of, seen from `camera`."""
+    scene, layer = stage.scene, stage.scene.view_layers[0]
+    clear = 0
+    for p in points:
+        ray = camera - Vector(p)
+        start = Vector(p) + ray.normalized() * 0.004 * stage.metre
+        clear += not scene.ray_cast(layer.depsgraph, start, ray.normalized(), distance=ray.length)[0]
+    return clear / len(points)
+
+
+def tilted(angle, pitch):
+    toward = direction(angle) * math.cos(math.radians(pitch))
+    toward.z = math.sin(math.radians(pitch))
+    return toward
+
+
+def span(part, axis):
+    d = part.corners @ axis
+    return float(d.min()), float(d.max())
+
+
+def runs_under(part, across, out, face, bottom, metre):
+    """Is `part` a runner that carries the box from below: long, slim, and just inside its side?"""
+    w, d, z = span(part, across), span(part, out), span(part, np.array((0.0, 0.0, 1.0)))
+    return (d[1] - d[0] > 0.2 * metre and w[1] - w[0] < 0.09 * metre and z[1] - z[0] < 0.08 * metre
+            and abs(sum(w) / 2 - face) < 0.06 * metre and bottom - 0.06 * metre < z[0] < bottom + 0.005 * metre
+            and z[1] < bottom + 0.03 * metre)
+
+
+def drawer_target(stage, closed, opened, distance):
+    """(point, direction to the camera) for the box of an open drawer, or None. The camera looks down
+    past the end of the drawer front, at the corner where the side meets it. On undermount runners the side
+    is clean, so the camera drops below it to show it whole, with the runner under it."""
+    metre, up = stage.metre, np.array((0.0, 0.0, 1.0))
+    found = []
+    drawers = [m for m in subject.opening(closed, opened, metre) if m.slides]
+    for m in drawers:
+        out = m.shift / np.linalg.norm(m.shift)
+        across = np.cross(up, out)
+        angle = math.atan2(out[1], out[0])
+        f_lo, f_hi = span(m.closed, across)
+        z_lo, z_hi = span(m.closed, up)
+        # the sides of the box: they slide along with the front and stand behind it
+        sides = []
+        for a, b in zip(closed, opened):
+            if np.linalg.norm((b.center - a.center) - m.shift) > 0.002 * metre:
+                continue
+            w, d, h = span(b, across), span(b, out), span(b, up)
+            if (w[1] - w[0] < 0.03 * metre and d[1] - d[0] > 0.2 * metre and h[1] - h[0] > 0.05 * metre
+                    and f_lo < sum(w) / 2 < f_hi and z_lo < sum(h) / 2 < z_hi):
+                sides.append((sum(w) / 2, w, d, h))
+        if len(sides) < 2:
+            continue
+        sides.sort(key=lambda s: s[0])
+        middle = (sides[0][0] + sides[-1][0]) / 2
+        for hand, (_, w, d, h) in ((-1, sides[0]), (1, sides[-1])):
+            face = w[1] if hand > 0 else w[0]
+            reach = min(d[1] - d[0], float(np.linalg.norm(m.shift)))  # how much of the side is out
+
+            def at(a, b, z):
+                return across * a + out * b + up * z
+            under = any(runs_under(p, across, out, face, h[0], metre) for p in opened)
+            target = at(face, d[1] - min(0.13 * metre, reach * 0.4),
+                        (h[0] + h[1]) / 2 if under else h[1] - 0.05 * metre)
+            show = [at(face + hand * 0.002 * metre, d[1] - reach * t, h[0] + (h[1] - h[0]) * k)
+                    for t in (0.2, 0.45, 0.7) for k in ((0.1, 0.9) if under else (0.5, 0.9))]  # the outside of the side
+            if not under:
+                show += [at(face + (middle - face) * t, d[1] - reach * k, h[1])
+                         for t in (0.25, 0.6) for k in (0.25, 0.6)]  # into the box
+            for yaw, like in ((58, 1.0), (48, 0.95), (68, 0.95), (38, 0.8)):
+                toward = tilted(angle + hand * math.radians(yaw), -9 if under else 32)
+                seen = openness(stage, show, Vector(target) + toward * distance)
+                near = float(target @ np.array(direction(stage.view))) / stage.radius
+                found.append((seen * like + 0.02 * near, seen, target, toward))
+    if not found:
+        return None, "no drawer has a box behind its front" if drawers else "no drawer slides open"
+    best = max(found, key=lambda f: f[0])
+    if best[1] < 0.6:
+        return None, "every drawer is hidden behind something"
+    return (Vector(best[2]), best[3]), ""
+
+
+def inside_target(stage, closed, opened, distance):
+    """(point, direction to the camera) for the inside of an open cabinet, or None: where a shelf meets
+    the side the door hangs on, near a hinge when there is one."""
+    metre, up = stage.metre, np.array((0.0, 0.0, 1.0))
+    found = []
+    still = [b for a, b in zip(closed, opened) if np.linalg.norm(b.center - a.center) < 0.001 * metre]
+    hinges = [p for p in opened if re.search("hinge", p.name, re.I)]
+    doors = [m for m in subject.opening(closed, opened, metre) if not m.slides]
+    for m in doors:
+        # the edge that stays put is the one it hangs on
+        travel = np.linalg.norm(m.open.corners - m.closed.corners, axis=1)
+        order = np.argsort(travel)
+        hung, free = m.closed.corners[order[:4]].mean(0), m.closed.corners[order[4:]].mean(0)
+        along = (free - hung) * (1, 1, 0)
+        wide = float(np.linalg.norm(along))
+        if wide < 0.1 * metre:
+            continue  # a flap, or a lid
+        along /= wide
+        out = np.cross(up, along)
+        if out @ m.shift < 0:
+            out = -out
+        hand = 1 if np.cross(up, out) @ along > 0 else -1
+        edge, plane = float(hung @ along), span(m.closed, out)[0]
+        z_lo, z_hi = span(m.closed, up)
+        shelves = []
+        for p in still:
+            h, w, d = span(p, up), span(p, along), span(p, out)
+            if (h[1] - h[0] < 0.05 * metre and w[1] - w[0] > 0.15 * metre and d[1] - d[0] > 0.15 * metre
+                    and z_lo + 0.08 * metre < h[1] < z_hi - 0.08 * metre
+                    and w[0] < edge + 0.1 * metre and w[1] > edge + 0.1 * metre and d[1] < plane + 0.01 * metre
+                    and d[1] > plane - 0.2 * metre):
+                shelves.append((h[1], d[1], w[0]))
+        near = [float(p.center[2]) for p in hinges
+                if abs(p.center @ along - edge) < 0.1 * metre and abs(p.center @ out - plane) < 0.12 * metre
+                and z_lo < p.center[2] < z_hi]
+        for z, lip, start in shelves or [(None, plane, edge + 0.02 * metre)]:
+            if z is None and not near:
+                continue
+            hinge = min(near, key=lambda h: abs(h - (z if z is not None else (z_lo + z_hi) / 2))) if near else None
+            close = hinge is not None and (z is None or abs(hinge - z) < 0.2 * metre)
+            level = hinge if z is None else (z + hinge) / 2 if close else z + 0.04 * metre
+
+            def at(a, b, c):
+                return along * a + out * b + up * c
+            target = at(start + 0.1 * metre, lip - 0.05 * metre, level)
+            show = [at(start + 0.004 * metre, lip - t * metre, level + k * metre)
+                    for t in (0.03, 0.12, 0.22) for k in (-0.07, 0.07)]  # the side
+            if z is not None:
+                show += [at(start + t * metre, lip - 0.02 * metre, z) for t in (0.04, 0.12, 0.2)]
+            angle = math.atan2(out[1], out[0])
+            for yaw, like in ((32, 1.0), (24, 0.95), (42, 0.95), (14, 0.8)):
+                for pitch in (14, 24):
+                    toward = tilted(angle + hand * math.radians(yaw), pitch)
+                    seen = openness(stage, show, Vector(target) + toward * distance)
+                    # a shelf and a hinge in one picture beat either alone; a comfortable height helps
+                    extra = 0.5 * (z is not None) + 0.4 * close - 0.1 * abs(level - stage.floor - 1.2 * metre) / metre
+                    found.append((seen * like + extra * seen, seen, target, toward))
+    if not doors:
+        return None, "no door swings open"
+    if not found:
+        return None, "no shelf or hinge behind a door"
+    best = max(found, key=lambda f: (f[1] >= 0.75, f[0]))
+    if best[1] < 0.6:
+        return None, "every cabinet is hidden behind something"
+    return (Vector(best[2]), best[3]), ""
+
+
 def eye_level(stage):
     """Standing height for tall cabinets, a little lower for base units, never far above the top."""
     return stage.floor + min(1.5 * stage.metre, 0.55 * stage.height + 0.75 * stage.metre, 4 * stage.height)
@@ -298,9 +449,34 @@ def make_cameras(stage, all_parts, moves):
             stage.notes.append(f"Doors furthest open at frame {moves[1]}")
         else:
             stage.notes.append("Doors open skipped: nothing is animated")
+    for key, name, aim, width, stops in (("DRAWER", "Drawer detail", drawer_target, 0.5, 0.0),
+                                         ("INSIDE", "Interior detail", inside_target, 0.45, 0.9)):
+        if key not in s.shots:
+            continue
+        if not moves:
+            stage.notes.append(f"{name} skipped: nothing is animated")
+            continue
+        layer = stage.scene.view_layers[0]
+        stage.scene.frame_set(moves[1])
+        layer.update()
+        opened = subject.parts(layer.depsgraph, skip_ground=s.setting == "NONE")
+        focal, width = 70.0, width * metre
+        found, why = aim(stage, all_parts, opened, width * focal / SENSOR)
+        stage.scene.frame_set(moves[0])
+        layer.update()
+        if not found:
+            stage.notes.append(f"{name} skipped: {why}")
+            continue
+        target, toward = found
+        ob = camera(name, target + toward * (width * focal / SENSOR), look_from(toward), focal)
+        ob["qs_frame"] = moves[1]
+        ob["qs_stops"] = stops  # it's dark inside a cabinet: a longer exposure, as a photographer would
+        ob.data.dof.use_dof = True
+        ob.data.dof.focus_distance = width * focal / SENSOR
+        ob.data.dof.aperture_fstop = 8.0 / metre  # sharp from the front edge to the hinge, soft beyond
     cams = cameras(stage.scene)
     if not cams:
-        raise Problem("Pick at least one shot (Doors open needs an animation)")
+        raise Problem("Pick at least one shot (the ones with open doors need an animation)")
     reach = max((Vector(c.location) - stage.mid).length for c in cams) + 40 * stage.radius
     for c in cams:
         c.data.clip_start, c.data.clip_end = stage.radius * 0.01, reach + 60 * metre
@@ -757,7 +933,7 @@ def _build(scene, source, viewer, objects, left_out):
     layer = scene.view_layers[0]
     for o in objects:
         o.select_set(False, view_layer=layer)
-    moves = subject.open_frame(scene, objects) if "OPEN" in s.shots else None
+    moves = subject.open_frame(scene, objects) if s.shots & {"OPEN", "DRAWER", "INSIDE"} else None
     if moves:
         scene.frame_set(moves[0])
     layer.update()

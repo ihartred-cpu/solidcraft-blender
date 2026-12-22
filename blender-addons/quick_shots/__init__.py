@@ -12,7 +12,7 @@ scene you were working in keeps its cameras, lights, world and render settings.
 bl_info = {
     "name": "Quick Shots",
     "author": "Nick",
-    "version": (0, 1, 2),
+    "version": (0, 2, 1),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Quick Shots",
     "description": "Backdrop, lights and cameras fitted to your cabinets, rendered as a set",
@@ -39,6 +39,10 @@ SHOTS = [
     ("DETAIL", "Close-up", "Close on a handle, or on the corner of a front when there is none", 16),
     ("OPEN", "Doors open", "Three-quarter view at the frame where the doors and drawers are "
      "furthest open. Needs an animation", 32),
+    ("DRAWER", "Drawer detail", "Close on the box of an open drawer: its corner, its side and the runner. "
+     "Needs an animation", 64),
+    ("INSIDE", "Interior detail", "Close on the inside of an open cabinet: the side, a shelf edge and a "
+     "hinge. Needs an animation", 128),
 ]
 
 
@@ -171,7 +175,7 @@ class _Render:
     def begin(self, scene):
         self.scene = scene
         r = scene.render
-        self.keep = (scene.frame_current, scene.camera, r.filepath)
+        self.keep = (scene.frame_current, scene.camera, r.filepath, scene.view_settings.exposure)
         self.folder = output_folder(source_of(scene))
         self.jobs = self.plan(scene)
         self.total = len(self.jobs)
@@ -190,6 +194,7 @@ class _Render:
         def aim(cam):
             scene.camera = cam
             scene.frame_set(int(cam.get("qs_frame", self.keep[0])))
+            scene.view_settings.exposure = self.keep[3] + cam.get("qs_stops", 0.0)
 
         return [((lambda c=c: aim(c)), os.path.join(self.folder, f"{n:02d} {bpy.path.clean_name(c.name).replace('_', ' ')}.png"))
                 for n, c in enumerate(cams, 1)]
@@ -201,7 +206,7 @@ class _Render:
 
     def restore(self):
         scene = self.scene
-        frame, scene.camera, scene.render.filepath = self.keep
+        frame, scene.camera, scene.render.filepath, scene.view_settings.exposure = self.keep
         scene.frame_set(frame)
 
     def done(self):

@@ -29,7 +29,7 @@
     "default": "clear"
   },
   "fronts": {
-    "door_angle_deg": 75,
+    "door_angle_deg": 90,
     "drawer_open": 0.6,
     "frames": [
       1,

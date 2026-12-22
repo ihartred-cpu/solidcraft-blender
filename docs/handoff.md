@@ -1,17 +1,20 @@
-# The Handoff add-on and looks.json
+# The Handoff add-on
 
-The Handoff add-on finishes an imported kitchen: your wood photos, detailed hardware, real glass, and
-doors and drawers that open. Hardware is picked in the sidebar. A file called `looks.json` lists the wood,
-and can also set the glass and how far things open.
+The Handoff add-on finishes an imported kitchen: wood, detailed hardware, real glass, and
+doors and drawers that open. Woods and hardware are picked in the sidebar. The woods have their own guide:
+[Picking materials](materials.md). This page covers the rest.
+
+A file called `looks.json` is optional. It can list the wood, the glass and how far things open, so a shop
+can pass one setup around.
 [examples/looks.json](../examples/looks.json) is a working one to copy.
 
-In Blender it lives in the 3D view's sidebar (press N) under **Handoff**. Pick your `looks.json`, then
-press **All of it**, or run one step at a time.
+In Blender it lives in the 3D view's sidebar (press N) under **Handoff**. Press
+**All of it**, or run one step at a time. If you have a `looks.json`, pick it first.
 
 Import the `.usdz` with **Scene Instancing** unticked. With it ticked, Blender leaves the plain
 hardware out. File paths in `looks.json` can be full paths, or relative to the file itself.
 
-## Wood photos
+## Wood photos in looks.json
 
 ```json
 "looks": {
@@ -32,11 +35,26 @@ hardware out. File paths in `looks.json` can be full paths, or relative to the f
 
 Each board keeps the grain direction SolidCraft gave it.
 
+### Grain-matched fronts
+
+Tick **Grain-matched fronts** to run the wood on from one front to the next, as if they were cut from one
+sheet: down a drawer stack, across a pair of doors, and from a tall's lower doors to its upper ones. Leave
+it off and each front starts at its own spot in the photo.
+
+- Shut the doors and drawers first. It reads which fronts belong together from where they stand.
+- It joins fronts whose sides line up with only a small gap between them, in the same wood with the
+  grain running the same way. Two cabinets side by side stay separate.
+- The photo has to be bigger than the set of fronts, or its repeat will show.
+
 **If nothing changes,** the name doesn't match. The key has to be the start of the material's name in
 Blender, which is usually the SolidCraft material, such as `Birch_plywood_Blender_12`. When that material
 has an appearance of its own, Blender shows the appearance's name instead. The message after **Wood
 photos** lists the names that nothing matched. You can also click a board, look at its Material tab, and
 use that name without the last part (`_Blender_12`). Spaces and underscores count as the same.
+
+**Big designs.** SolidCraft saves wood on at most 128 boards in one design, and its **Wood textures** step
+stops with an error past that. Export anyway: Handoff lays the wood on the rest itself, with the grain along
+each board's longest side.
 
 ## Hardware
 
@@ -125,8 +143,9 @@ CAD colours, and `finish` changes single parts, such as `{"cap*": "brushed nicke
 ## Glass
 
 Woodwork's glass panes become real glass on their own. An aluminum door's insert picks its kind (satin,
-grey, bronze, reeded, low iron, backpainted). `"glass": {"default": "clear"}` sets the rest. This has
-been tried on a test pane only, not on a real kitchen with glass doors.
+grey, bronze, reeded, low iron, backpainted). `"glass": {"default": "clear"}` sets the rest. A board of your own
+becomes glass when its name ends in `glass`, such as a shelf. Daylight passes through it, so the inside of the
+cabinet isn't black.
 
 ## Doors and drawers
 
@@ -138,6 +157,7 @@ time: closed, open, closed. Quick Shots uses that for its doors-open picture and
 ```
 
 - `drawer_open` is a share of the runner's length.
-- Everything opens together, so neighbours in a tight corner can pass through each other.
+- A rollout behind doors waits until they're open. Everything else opens together, so neighbours in a tight
+  corner can pass through each other.
 - The return leaf of a corner cabinet's door swings with the first. It doesn't get a pull.
 - A door with no hinges, or a drawer with no runners, doesn't move.
