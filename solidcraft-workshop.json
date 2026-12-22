@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "id": "blender-handoff",
+  "name": "Blender Handoff",
+  "kind": "plugin",
+  "version": "0.2.0",
+  "licence": "GPL-3.0",
+  "min_app_version": "0.68.0",
+  "summary": "Sends Woodwork cabinets to Blender with the grain right on every board. Free Blender add-ons add wood photos, hardware, opening doors and finished renders.",
+  "description": "README.md",
+  "category": "productivity",
+  "tags": ["woodworking", "cabinets", "kitchen", "blender", "rendering", "usd", "textures", "hardware"],
+  "permissions": ["files:read", "files:write", "commands:file"],
+  "files": [
+    { "asset": "solidcraft-plugin-blender-handoff-0.2.0.zip", "role": "package" },
+    { "path": "docs/images/hero.jpg", "role": "image" },
+    { "path": "docs/images/sweep.gif", "role": "image" },
+    { "path": "docs/images/doors-open.jpg", "role": "image" },
+    { "path": "docs/images/front.jpg", "role": "image" },
+    { "path": "docs/images/left.jpg", "role": "image" },
+    { "path": "docs/images/from-above.jpg", "role": "image" },
+    { "path": "docs/images/close-up.jpg", "role": "image" },
+    { "path": "docs/images/workbench.jpg", "role": "image" },
+    { "path": "docs/images/solidcraft.png", "role": "image" },
+    { "path": "docs/images/example-kitchen.jpg", "role": "image" },
+    { "path": "docs/images/example-kitchen-open.jpg", "role": "image" },
+    { "path": "docs/images/example-workbench.jpg", "role": "image" },
+    { "path": "docs/images/example-workbench-open.jpg", "role": "image" }
+  ]
+}
