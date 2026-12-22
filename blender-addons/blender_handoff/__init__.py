@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Blender Handoff",
     "author": "Blender Handoff",
-    "version": (0, 7, 2),
+    "version": (0, 8, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Handoff",
     "description": "Finishes a SolidCraft .usdz from Blender Handoff: your wood photos with the grain SolidCraft chose, detailed hardware models, real glass, and doors and drawers that open",
@@ -125,21 +125,21 @@ def mm_per_uv(objects, material):
     return None if d is None else (d[0].length * _unit_mm(), d[1].length * _unit_mm())
 
 
-def lay_uvs(objects):
+def lay_uvs(objects, force=False):
     """SolidCraft saves at most 128 textured boards in a design; the rest arrive with a material but no
     UVs. Lays them flat on each face, 1 UV = 1 m, v along the board's longest side as Woodwork lays its
     grain. Returns the names of the boards it helped."""
     done = []
     for o in objects:
         me = o.data
-        if len(me.uv_layers) or not me.polygons or not any(s.material for s in o.material_slots):
+        if (len(me.uv_layers) and not force) or not me.polygons or not any(s.material for s in o.material_slots):
             continue
         r = o.matrix_world.to_3x3()
         size = [(r.col[i].length or 1.0) * (max(c[i] for c in o.bound_box) - min(c[i] for c in o.bound_box))
                 for i in range(3)]
         scale = [(r.col[i].length or 1.0) * _unit_mm() / 1000 for i in range(3)]
         long = size.index(max(size))
-        uv = me.uv_layers.new(name="UVMap")
+        uv = me.uv_layers[0] if len(me.uv_layers) else me.uv_layers.new(name="UVMap")
         for p in me.polygons:
             face = max(range(3), key=lambda i: abs(p.normal[i]))
             rest = [i for i in range(3) if i != face]
@@ -2031,6 +2031,7 @@ def _take_leaves(g):
 
 
 def rig_fronts(settings, scene, objects=None):
+    ready_source(scene)
     cfg = settings.get("fronts", {})
     angle = math.radians(float(cfg.get("door_angle_deg", 100)))
     share = float(cfg.get("drawer_open", 0.9))
@@ -2120,6 +2121,472 @@ def rig_fronts(settings, scene, objects=None):
 
 
 # --------------------------------------------------------------------------------------------
+# Other programs' jobs: Cabinet Vision (and, next, PYTHA) in the same workflow
+# --------------------------------------------------------------------------------------------
+#
+# Handoff was built on SolidCraft's names. Another program's job (imported with that program's own
+# importer, such as Cabinet-Vision-to-Blender) names its parts its own way, so each program gets a
+# small table below: which part names are fronts, drawer boxes, hinge cups, drawer sides and
+# runners, and which aren't boards at all. "Prepare" then groups each door and drawer the way a
+# SolidCraft export arrives (an empty holding the parts that move, with marker stand-ins for the
+# hinges and runners), so the wood picker, glass and opening fronts work unchanged.
+#
+# Patterns are matched against the object's name without Blender's .001 ending.
+
+SOURCES = {
+    "cabinet_vision": {
+        "label": "Cabinet Vision",
+        # enough of these and the scene is a Cabinet Vision job
+        "detect": r"^(S_DSLAB|_HGBASE|_HGARM|_DGSIDE|_DGAMEM|BBT|BBK|LU|RU|UB|DS|DE|TO)$",
+        "front": r"^S_D[A-Z]*$",  # door and drawer-front slabs
+        "box": r"^(BBT|BBK|BS|BF|BSL|BSR|RO[A-Z]+)$",  # drawer and rollout box parts
+        "box_side": r"^_DGSIDE$",  # a drawer system's own sides (LEGRABOX): they move with the box
+        "hinge_cup": r"^_HGBASE$",  # sits in the door: turns with it
+        "hinge_stay": r"^(_HGARM|_HPPNL)$",  # arm and plate stay on the cabinet
+        "runner_stay": r"^(_DGAMEM|CHROME)$",
+        "metal": [(r"^_DGSIDE$", "orion grey"), (r"^_DGAMEM$", "zinc"), (r"^(_HG|_HP)", "nickel"),
+                  (r"^CHROME$", "chrome")],
+        "not_board": r"^(_|U_|LN_)|^(WALL|CHROME)$|BORE|DADO|NOTCH",
+        "hide": r"BORE$",  # drill marks drawn as flat discs on the faces
+    },
+    # PYTHA (.glb, groups named in the job: "Drawer Front", "Drawer Box", "Handle", "Carcass"):
+    # matched by the group a part sits in rather than its own name. Not rigged yet.
+    "pytha": {
+        "label": "PYTHA",
+        # PYTHA's own group tree: as empties (Blender's glTF import) or collections (the PYTHA
+        # importer add-on). A part's role is the first of its groups that says one.
+        # (an OBJ export writes names without their spaces: "DrawerBox", "DoorLH")
+        "detect_groups": r"^(Externals|Carcass|Drawer ?Box|Drawer ?Front|Case ?boring)$",
+        "drawer_group": r"^(Drawer|Rollout|Pull ?out)_?\d*$",
+        "door_group": r"^Door ?(LH|RH)?(_\d+)?$",  # LH / RH: the side its hinges are on
+        "front_group": r"^(Drawer ?Front|Door ?(LH|RH)?|Door ?Front)$",
+        "box_group": r"^(Drawer ?Box|Rollout ?Box)$",
+        "hinge": r"^Hinge",
+        "not_board_group": r"^(Handle|Case ?boring|.*Layout guides|Guide.*|Glass hatch.*)$",
+        "not_board": r"^(Bore ?Hole|Hinge.*|Mesh_\d+)$",  # blank-named parts are fittings and bores
+        "metal": [(r"^Handle$", None)],
+        "hide": r"^(Bore ?Hole)$|^Mesh_\d+$",
+        "hide_group": r"^Case ?boring$",
+        "grain": "longest",  # PYTHA lays grain along a part's longest side, always
+    },
+}
+
+
+OBJ_NAME = re.compile(r"^\d+ (\S+(?: \S+)+)$")  # PYTHA's OBJ: "<n> <part> <group> <group's group> ..."
+
+
+def _part_name(obj):
+    """A part's own name: the PYTHA importer's pytha_name, the part out of an OBJ group line, else
+    the object's name without .001."""
+    name = obj.get("pytha_name") or _base_name(obj.name)
+    m = OBJ_NAME.match(name)
+    return m.group(1).split(" ")[0] if m else name
+
+
+def _src_match(table, key, obj):
+    pattern = table.get(key)
+    return bool(pattern) and re.search(pattern, _part_name(obj)) is not None
+
+
+def _groups_of(obj):
+    """The names of the groups `obj` sits in, nearest first: its parent empties, else its
+    collections (without Blender's .001 endings)."""
+    out = []
+    m = OBJ_NAME.match(_base_name(obj.name))
+    if m:
+        return m.group(1).split(" ")[1:]
+    p = obj.parent
+    while p is not None:
+        out.append(_base_name(p.name))
+        p = p.parent
+    if out:
+        return out
+    if obj.users_collection:
+        c = obj.users_collection[0]
+        parents = {ch.name: col for col in bpy.data.collections for ch in col.children}
+        while c is not None:
+            out.append(_base_name(c.name))
+            c = parents.get(c.name)
+    return out
+
+
+def _in_group(table, key, obj):
+    pattern = table.get(key)
+    return bool(pattern) and any(re.search(pattern, g) for g in _groups_of(obj))
+
+
+def source_of(scene):
+    """The key of SOURCES the scene's job comes from, or "solidcraft"."""
+    names = [_base_name(o.name) for o in scene.objects if o.type == "MESH"]
+    groups = {_base_name(o.name) for o in scene.objects if o.type == "EMPTY"} | \
+             {_base_name(c.name) for c in bpy.data.collections} | \
+             {g for o in scene.objects if o.type == "MESH" and OBJ_NAME.match(_base_name(o.name)) for g in _groups_of(o)}
+    for key, table in SOURCES.items():
+        if table.get("detect") and sum(1 for n in names if re.search(table["detect"], n)) >= 5:
+            return key
+        if table.get("detect_groups") and sum(1 for g in groups if re.search(table["detect_groups"], g)) >= 2:
+            return key
+    return "solidcraft"
+
+
+def _wbox(objs):
+    pts = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
+    return (Vector([min(p[i] for p in pts) for i in range(3)]), Vector([max(p[i] for p in pts) for i in range(3)]))
+
+
+def _overlap(a0, a1, b0, b1):
+    return min(a1, b1) - max(a0, b0)
+
+
+def _marker(scene, name, coll, origin, out, length=None):
+    """A stand-in empty Handoff's rigging reads: -Y = `out`, Z up. Kept out of the hardware swap."""
+    o = bpy.data.objects.new(name, None)
+    coll.objects.link(o)
+    o.empty_display_size = 0.02
+    o.matrix_world = _frame(origin, -out, Vector((0, 0, 1)))
+    o["handoff_detail"] = True  # the job's own hardware stays: no picked model on top
+    o["handoff_source_marker"] = True
+    return o
+
+
+def prepare_source(scene, key=None):
+    """Groups another program's doors and drawers like a SolidCraft export. Returns a report;
+    running it again does nothing new."""
+    key = key or source_of(scene)
+    table = SOURCES.get(key)
+    report = {"source": key, "doors": 0, "drawers": 0, "rollouts": 0, "metal": 0, "hidden": 0}
+    if not table:
+        return report
+    if any(o.get("handoff_source_group") for o in scene.objects):
+        report["note"] = "already prepared"
+        return report
+    if "front" not in table:
+        return prepare_by_groups(scene, key, table, report)
+    if any(o.get("handoff_source_group") for o in scene.objects):
+        report["note"] = "already prepared"
+        return report
+    meshes = [o for o in scene.objects if o.type == "MESH" and o.visible_get()]
+    for o in meshes:
+        if table.get("hide") and re.search(table["hide"], _base_name(o.name)):
+            o.hide_render = o.hide_viewport = True
+            report["hidden"] += 1
+    meshes = [o for o in meshes if not o.hide_viewport]
+    pick = lambda k: [o for o in meshes if _src_match(table, k, o)]
+    fronts, boxes, sides = pick("front"), pick("box"), pick("box_side")
+    cups, stays, runners = pick("hinge_cup"), pick("hinge_stay"), pick("runner_stay")
+    for pattern, finish in table.get("metal", []):
+        objs = [o for o in meshes if re.search(pattern, _base_name(o.name))]
+        if objs:
+            mat = _finish_material(f"{table['label']} {finish}")
+            hit = next(f for f in FINISHES if finish in f[0])
+            b = mat.node_tree.nodes.get("Principled BSDF")
+            b.inputs["Base Color"].default_value = (*hit[1], 1.0)
+            b.inputs["Metallic"].default_value = hit[2]
+            b.inputs["Roughness"].default_value = hit[3]
+            _satin(mat)
+            for o in objs:
+                for s in o.material_slots:
+                    s.material = mat
+                o["handoff_detail"] = True  # hardware, not a board
+            report["metal"] += len(objs)
+    bpy.context.view_layer.update()
+    coll = bpy.data.collections.get("Handoff groups") or bpy.data.collections.new("Handoff groups")
+    if coll.name not in scene.collection.children:
+        scene.collection.children.link(coll)
+    used = set()
+
+    def group(name, members, at):
+        g = bpy.data.objects.new(name, None)
+        coll.objects.link(g)
+        g.empty_display_size = 0.05
+        g.location = at
+        g["handoff_source_group"] = key
+        bpy.context.view_layer.update()
+        for m in members:
+            _reparent(m, g)
+            used.add(m.name)
+        return g
+
+    def cups_in(f):
+        a, b = _wbox([f])
+        thin = 0 if b.x - a.x < b.y - a.y else 1
+        along = 1 - thin
+        found = []
+        for c in cups:
+            ca, cb = _wbox([c])
+            cc = (ca + cb) / 2
+            if a[along] - 0.01 <= cc[along] <= b[along] + 0.01 and a.z - 0.01 <= cc.z <= b.z + 0.01 \
+                    and _overlap(ca[thin], cb[thin], a[thin] - 0.002, b[thin] + 0.002) > 0:
+                found.append(c)
+        return found
+
+    front_cups = {f.name: cups_in(f) for f in fronts}
+
+    # a drawer starts from its bottom: the box is what stands on it, between the sides
+    bottoms = [b for b in boxes if (lambda lo, hi: (hi - lo)[2] < min((hi - lo)[0], (hi - lo)[1]) * 0.2)(*_wbox([b]))]
+    n_drawer = 0
+    def attempt(bottom, wide):
+        """The box on `bottom` and its front, taking its width along axis `wide` (0 x, 1 y)."""
+        lo, hi = _wbox([bottom])
+        deep = 1 - wide
+        members = [bottom]
+        for o in boxes + sides:
+            if o.name in used or o is bottom:
+                continue
+            a, b = _wbox([o])
+            c = (a + b) / 2
+            if (lo[wide] - 0.04 <= c[wide] <= hi[wide] + 0.04 and _overlap(a[deep], b[deep], lo[deep], hi[deep]) > 0.005
+                    and lo.z - 0.06 <= a.z <= lo.z + 0.06):
+                members.append(o)
+        blo, bhi = _wbox(members)
+        # its front: a slab just in front of the box, across its width, at its height, no hinge cups
+        best = None
+        for f in fronts:
+            if f.name in used or front_cups[f.name]:
+                continue  # taken, or a door (with a rollout behind it)
+            a, b = _wbox([f])
+            if b[deep] - a[deep] > 0.05 or _overlap(a[wide], b[wide], blo[wide], bhi[wide]) < (bhi[wide] - blo[wide]) * 0.6:
+                continue
+            if _overlap(a.z, b.z, blo.z, bhi.z) <= 0:
+                continue
+            for sign in (-1, 1):  # front at the low or high end of the box's depth
+                gap = (blo[deep] - b[deep]) if sign < 0 else (a[deep] - bhi[deep])
+                if -0.005 <= gap <= 0.03 and (best is None or gap < best[0]):
+                    best = (gap, f, sign)
+        # a back across the width says which way the box runs, when there's no front to tell
+        backs = sum(1 for o in members[1:] if (lambda a, b: (b - a)[deep] < 0.03 and (b - a)[wide] > 0.1)(*_wbox([o])))
+        return members, best, blo, bhi, deep, backs
+
+    for bottom in sorted(bottoms, key=lambda o: o.name):
+        if bottom.name in used:
+            continue
+        tries = [attempt(bottom, w) for w in (0, 1)]
+        members, best, blo, bhi, deep, _ = max(tries, key=lambda t: (t[1] is not None, t[5], len(t[0])))
+        wide = 1 - deep
+        if best:
+            members.append(best[1])
+            out = Vector((0, 0, 0))
+            out[deep] = float(best[2])
+        else:
+            # a rollout (behind doors): it runs out away from its back, else toward the
+            # nearest front ahead of it
+            out = Vector((0, 0, 0))
+            mid = (blo[deep] + bhi[deep]) / 2
+            back = [o for o in members[1:] if (lambda a, b: (b - a)[deep] < 0.03 and (b - a)[wide] > 0.1)(*_wbox([o]))]
+            if back:
+                out[deep] = -1.0 if sum(_wbox(back), Vector())[deep] / 2 > mid else 1.0
+            else:
+                ahead = [(min(abs(_wbox([f])[0][deep] - mid), abs(_wbox([f])[1][deep] - mid)), f) for f in fronts
+                         if _overlap(_wbox([f])[0][wide], _wbox([f])[1][wide], blo[wide], bhi[wide]) > 0
+                         and _overlap(_wbox([f])[0].z, _wbox([f])[1].z, blo.z, bhi.z) > 0]
+                if ahead:
+                    f = min(ahead, key=lambda t: t[0])[1]
+                    out[deep] = 1.0 if sum(_wbox([f]), Vector())[deep] / 2 > mid else -1.0
+                else:
+                    out[deep] = -1.0
+        n_drawer += 1
+        flo, fhi = _wbox(members)
+        centre = (flo + fhi) / 2
+        g = group(f"{table['label']} {'Drawer' if best else 'Rollout'} {n_drawer}", members, centre)
+        length = round((bhi[deep] - blo[deep]) * 1000 / 10) * 10
+        front_end = Vector(centre)
+        front_end[deep] = (bhi if out[deep] > 0 else blo)[deep]
+        front_end.z = blo.z
+        m = _marker(scene, f"HW_slide_under_{length}_mm_{n_drawer}", coll, front_end, out)
+        _reparent(m, g)
+        report["drawers" if best else "rollouts"] += 1
+
+    # doors: every other front, with the hinge cups in it
+    n_door = 0
+    for f in fronts:
+        if f.name in used:
+            continue
+        a, b = _wbox([f])
+        thin = 0 if b.x - a.x < b.y - a.y else 1
+        mine = front_cups[f.name]
+        if not mine:
+            continue
+        # out: away from the arms and plates behind the door
+        back = [s for s in stays if _overlap(_wbox([s])[0].z, _wbox([s])[1].z, a.z, b.z) > 0
+                and min((((_wbox([s])[0] + _wbox([s])[1]) / 2) - ((_wbox([c])[0] + _wbox([c])[1]) / 2)).length for c in mine) < 0.1]
+        mid = (a[thin] + b[thin]) / 2
+        if back:
+            sb = sum((sum(_wbox([s]), Vector()) / 2 for s in back), Vector()) / len(back)
+            sign = -1.0 if sb[thin] > mid else 1.0
+        else:
+            cc = sum((sum(_wbox([c]), Vector()) / 2 for c in mine), Vector()) / len(mine)
+            sign = -1.0 if cc[thin] > mid else 1.0
+        out = Vector((0, 0, 0))
+        out[thin] = sign
+        n_door += 1
+        g = group(f"{table['label']} Door {n_door}", [f] + mine, (a + b) / 2)
+        for i, c in enumerate(sorted(mine, key=lambda o: _wbox([o])[0].z)):
+            ca, cb = _wbox([c])
+            mk = _marker(scene, f"HW_hinge_{n_door * 10 + i}", coll, (ca + cb) / 2, out)
+            _reparent(mk, g)
+        report["doors"] += 1
+    report["fronts_left"] = sum(1 for f in fronts if f.name not in used)
+    return report
+
+
+def _is_cup(obj):
+    """A hinge cup's bore: a flat disc 25 to 45 mm across (PYTHA leaves them unnamed)."""
+    d = sorted(obj.dimensions * _unit_mm())
+    return d[0] < 16 and 25 <= d[1] <= 45 and 25 <= d[2] <= 45 and d[2] - d[1] < 3
+
+
+def prepare_by_groups(scene, key, table, report):
+    """A job whose own group tree says what each door and drawer is (PYTHA)."""
+    meshes = [o for o in scene.objects if o.type == "MESH" and o.visible_get()]
+    is_group = lambda g, k: re.search(table.get(k, "^$"), g) is not None
+    # each door and drawer: the meshes under its group (the nearest group that names one),
+    # taken before bores are hidden, so the hinge cups' bores still show where the hinges are
+    found = {}
+    for o in meshes:
+        full = _full_groups(o)
+        # the outermost such group: PYTHA nests a door's slab as "DoorLH" in "DoorLH"
+        hits = [i for i, gname in enumerate(_groups_of(o)) if is_group(gname, "drawer_group") or is_group(gname, "door_group")]
+        if hits:
+            found.setdefault(tuple(full[max(hits):]), []).append(o)
+    flat_disc = lambda o: (lambda d: d[0] < 0.5 and d[2] < 60)(sorted(o.dimensions * _unit_mm()))
+    for o in meshes:
+        if (table.get("hide") and re.search(table["hide"], _part_name(o))) or _in_group(table, "hide_group", o) \
+                or flat_disc(o):  # bores drawn as flat discs on the faces
+            o.hide_render = o.hide_viewport = True
+            report["hidden"] += 1
+    for pattern, finish in table.get("metal", []):
+        for o in meshes:
+            if _in_group({"g": pattern}, "g", o) or re.search(pattern, _part_name(o)):
+                o["handoff_detail"] = True  # a fitting: keeps the job's own finish
+                report["metal"] += 1
+    if table.get("grain") == "longest":
+        # grain along each board's longest side, whatever UVs the program wrote
+        boards = [o for o in meshes if not o.hide_viewport and role_by_source(o, key) is not None
+                  and not o.get("handoff_detail")]
+        report["grain_laid"] = len(lay_uvs(boards, force=True))
+    coll = bpy.data.collections.get("Handoff groups") or bpy.data.collections.new("Handoff groups")
+    if coll.name not in scene.collection.children:
+        scene.collection.children.link(coll)
+    # a group name met more than once with nothing to tell them apart (an OBJ's "DoorLH" for every
+    # left-hand door): one per front, each part going with the front it sits on
+    units = []
+    for chain, members in sorted(found.items()):
+        fronts = [o for o in members if role_by_source(o, key) == "fronts" and not o.hide_viewport
+                  and max(o.dimensions * _unit_mm()) > 100]
+        if len(fronts) <= 1:
+            units.append((chain, members, fronts))
+            continue
+        for f in fronts:
+            lo, hi = _wbox([f])
+            pad = Vector((0.06, 0.06, 0.06))
+            mine = [f] + [o for o in members if o not in fronts and
+                          all(lo[i] - pad[i] <= c <= hi[i] + pad[i] for i, c in enumerate(sum(_wbox([o]), Vector()) / 2))
+                          and min(fronts, key=lambda g: (sum(_wbox([g]), Vector()) / 2 - sum(_wbox([o]), Vector()) / 2).length) is f]
+            units.append((chain, mine, [f]))
+    for chain, members, fronts in units:
+        kind = "door" if is_group(_base_name(chain[0]), "door_group") else "drawer"
+        box = [o for o in members if _in_group(table, "box_group", o) and not o.hide_viewport]
+        if not fronts:
+            continue
+        flo, fhi = _wbox(fronts)
+        shown = [o for o in members if not o.hide_viewport]
+        alo, ahi = _wbox(shown)
+        thin = min(range(2), key=lambda i: fhi[i] - flo[i])
+        out = Vector((0, 0, 0))
+        if box:
+            rest = _wbox(box)
+            out[thin] = 1.0 if (flo[thin] + fhi[thin]) > (rest[0][thin] + rest[1][thin]) else -1.0
+        else:
+            # a door: its handle and hinge cups are on its inside and outside; the carcass is behind
+            carcass = [o for o in scene.objects if o.type == "MESH" and _in_group({"g": r"^Carcass$"}, "g", o)]
+            near = [o for o in carcass if _overlap(_wbox([o])[0].z, _wbox([o])[1].z, flo.z, fhi.z) > 0
+                    and (sum(_wbox([o]), Vector()) / 2 - (flo + fhi) / 2).length < 1.0]
+            if near:
+                cc = sum((sum(_wbox([o]), Vector()) / 2 for o in near), Vector()) / len(near)
+                out[thin] = -1.0 if cc[thin] > (flo[thin] + fhi[thin]) / 2 else 1.0
+            else:
+                out[thin] = -1.0
+        n = report["drawers"] + report["doors"] + 1
+        g = bpy.data.objects.new(f"{table['label']} {kind.title()} {n}", None)
+        coll.objects.link(g)
+        g.empty_display_size = 0.05
+        g.location = (alo + ahi) / 2
+        g["handoff_source_group"] = key
+        bpy.context.view_layer.update()
+        for m in members:
+            _reparent(m, g)
+        if kind == "drawer":
+            depth = (rest[1][thin] - rest[0][thin]) if box else 0.45
+            at = Vector(g.location)
+            at[thin] = flo[thin] if out[thin] < 0 else fhi[thin]  # the front's face
+            at.z = (rest[0] if box else flo).z
+            mk = _marker(scene, f"HW_slide_under_{round(depth * 100) * 10}_mm_{report['drawers'] + 1}", coll, at, out)
+            _reparent(mk, g)
+            report["drawers"] += 1
+            continue
+        # its hinges: parts named so, else the cup bores (flat 35 mm discs) drilled in it
+        inside = lambda o: all(flo[i] - 0.005 <= c <= fhi[i] + 0.005 for i, c in enumerate(sum(_wbox([o]), Vector()) / 2))
+        cups = [o for o in members if _src_match(table, "hinge", o)] or [o for o in meshes if _is_cup(o) and inside(o)]
+        spots = [sum(_wbox([c]), Vector()) / 2 for c in cups]
+        if not spots:
+            hand = re.search(r"\b(LH|RH)\b", re.sub(r"(?<=[a-z])(?=[LR]H\b)", " ", _base_name(chain[0])))
+            if not hand:
+                report.setdefault("doors_without_hinges", []).append(_base_name(chain[0]))
+                continue
+            # hinges on the left (LH) or right (RH) edge seen from the front, 100 mm in from the ends
+            left = out.cross(Vector((0, 0, 1)))
+            edge = (flo + fhi) / 2
+            along = 0 if abs(left.x) > abs(left.y) else 1
+            edge[along] = (fhi if (left[along] > 0) == (hand.group(1) == "LH") else flo)[along]
+            spots = [Vector((edge.x, edge.y, flo.z + 0.1)), Vector((edge.x, edge.y, fhi.z - 0.1))]
+        for i, at in enumerate(sorted(spots, key=lambda v: v.z)):
+            mk = _marker(scene, f"HW_hinge_{n * 10 + i}", coll, at, out)
+            _reparent(mk, g)
+        report["doors"] += 1
+    return report
+
+
+def _full_groups(obj):
+    """Like _groups_of, with Blender's own names (kept unique), for telling groups apart."""
+    out = []
+    m = OBJ_NAME.match(_base_name(obj.name))
+    if m:
+        return m.group(1).split(" ")[1:]
+    p = obj.parent
+    while p is not None:
+        out.append(p.name)
+        p = p.parent
+    if out:
+        return out
+    if obj.users_collection:
+        c = obj.users_collection[0]
+        parents = {ch.name: col for col in bpy.data.collections for ch in col.children}
+        while c is not None:
+            out.append(c.name)
+            c = parents.get(c.name)
+    return out
+
+
+def ready_source(scene):
+    """Notes where the job comes from and, for another program's job, groups its fronts (once)."""
+    key = source_of(scene)
+    scene["handoff_source"] = key
+    return prepare_source(scene, key) if key != "solidcraft" else {"source": key}
+
+
+def role_by_source(obj, key):
+    """fronts / boxes / carcass for another program's part, or None when it isn't a board."""
+    table = SOURCES.get(key, {})
+    if _src_match(table, "not_board", obj) or _in_group(table, "not_board_group", obj):
+        return None
+    if _src_match(table, "front", obj) or _in_group(table, "front_group", obj):
+        return "fronts"
+    if _src_match(table, "box", obj) or _in_group(table, "box_group", obj):
+        return "boxes"
+    return "carcass"
+
+
+# --------------------------------------------------------------------------------------------
 # The material picker: a choice per material in the sidebar, instead of editing looks.json
 # --------------------------------------------------------------------------------------------
 #
@@ -2147,6 +2614,7 @@ WOODS = {
     "maple": ("Maple", "#ecd9b4", "#d9bd8c", 12.0, 1.5, 0.45, "same"),
     "cherry": ("Cherry", "#b4714a", "#86492b", 10.0, 1.5, 0.45, "same"),
     "walnut": ("Walnut", "#7a5236", "#4a2d1c", 8.0, 2.0, 0.45, "same"),
+    "alder": ("Alder", "#c98f63", "#a56c45", 10.0, 2.0, 0.45, "same"),
     "mdf": ("MDF", "#b08a62", "#9c774f", 0.0, 0.0, 0.8, "mdf"),
     "white_paint": ("White paint", "#ecebe6", "#ecebe6", 0.0, 0.0, 0.4, "same"),
     "black_paint": ("Black paint", "#1d1d1d", "#1d1d1d", 0.0, 0.0, 0.4, "same"),
@@ -2157,7 +2625,7 @@ WOOD_ITEMS = [(k, v[0], "", i) for i, (k, v) in enumerate(WOODS.items())]
 def guess_wood(base):
     """The ready-made look a SolidCraft material name points to, or None."""
     n = base.lower()
-    for words, key in ((("walnut",), "walnut"), (("cherry",), "cherry"), (("maple",), "maple"),
+    for words, key in ((("walnut",), "walnut"), (("alder",), "alder"), (("cherry",), "cherry"), (("maple",), "maple"),
                        (("red_oak", "red oak"), "red_oak"), (("oak",), "white_oak"),
                        (("mdf",), "mdf"), (("birch", "plywood", "ply"), "birch_ply"),
                        (("black",), "black_paint"), (("white", "paint", "lacquer"), "white_paint")):
@@ -2248,15 +2716,22 @@ ROLE_LABEL = {k: label for k, label, _ in ROLES}
 
 
 def material_base(name):
-    """The material as SolidCraft named it: "Birch_plywood_Blender_3.001" -> "Birch_plywood"."""
-    return re.sub(r"(_Blender(_\d+)?)?(_(fronts|boxes|carcass))?(\.\d{3})?$", "", name)
+    """The material as SolidCraft named it: "Birch_plywood_Blender_3.001" -> "Birch_plywood".
+    Cabinet Vision's texture materials lose their folder and colour code:
+    "images\\WoodMaple_cee3ec" -> "WoodMaple"."""
+    name = re.sub(r"(_Blender(_\d+)?)?(_(fronts|boxes|carcass))?(\.\d{3})?$", "", name)
+    return re.sub(r"_[0-9a-f]{6}$", "", re.sub(r"^images[\\/]", "", name))
 
 
 def material_label(base):
+    base = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", base)  # WoodMaple -> Wood Maple
     return re.sub(r"\s+", " ", base.replace("_", " ")).strip()
 
 
 def role_of(obj):
+    key = bpy.context.scene.get("handoff_source", "solidcraft")
+    if key != "solidcraft":
+        return role_by_source(obj, key) or "carcass"
     name = _base_name(obj.name)
     if re.search(r"_Drawer_\d+_(Left|Right|Bottom|Box_back|Box_front)$", name):
         return "boxes"
@@ -2269,8 +2744,10 @@ def _boards(scene):
     """The design's own meshes: no hardware models, stand-ins, rig or glass."""
     models = bpy.data.collections.get(MODELS)
     skip = set(models.all_objects) if models else set()
+    key = scene.get("handoff_source", "solidcraft")
     return [o for o in scene.objects if o.type == "MESH" and o not in skip and stand_in(o) is None
-            and not o.get("handoff_detail") and not is_glass(o)]
+            and not o.get("handoff_detail") and not is_glass(o) and not o.hide_render
+            and (key == "solidcraft" or role_by_source(o, key) is not None)]
 
 
 def _row(scene, base, role):
@@ -2313,6 +2790,7 @@ def _unedge(obj):
 
 def find_materials(scene):
     """Fills the list from the design, keeping choices already made. Returns the number of rows."""
+    ready_source(scene)
     counts = {}
     for o in _boards(scene):
         for i, s in enumerate(o.material_slots):
@@ -2327,6 +2805,9 @@ def find_materials(scene):
         if row is None:
             row = scene.handoff_mats.add()
             row.base, row.role, row.label = base, "all", material_label(base)
+            if re.match(r"^CVMaterial-\d+$", base):  # a bare colour: say which parts wear it
+                codes = sorted({_base_name(n) for n in users}, key=lambda c: -sum(_base_name(n) == c for n in users))
+                row.label = f"CV colour {base.split('-')[1]} ({', '.join(codes[:4])})"
             wood = guess_wood(base)
             if find_look(base, looks):
                 row.use = "looks"
@@ -2881,6 +3362,7 @@ def apply_all(path, scene=None):
     if path and not scene.handoff_looks_path:
         scene.handoff_looks_path = path
     report = {}
+    report["source"] = ready_source(scene)
     if not len(scene.handoff_mats) and not settings.get("looks"):
         find_materials(scene)  # first Apply on a new import: the woods its names point to
     if any(r.use != "keep" for r in scene.handoff_mats):

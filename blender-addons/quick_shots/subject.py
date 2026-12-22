@@ -8,8 +8,9 @@ from mathutils import Vector
 
 GEOMETRY = {"MESH", "CURVE", "SURFACE", "META", "FONT", "CURVES", "POINTCLOUD"}
 # Names as SolidCraft Woodwork, Cabinet Vision and Pytha exports spell them.
+# Cabinet Vision calls every door and drawer front S_DSLAB or another S_D name.
 # "Doors_Side_L" is the side of a cabinet called Doors, not a door.
-FRONT = re.compile(r"(?<![a-z])(door(?!s[ _.-]*[a-z])|drawer.*front|front|fascia)", re.I)
+FRONT = re.compile(r"(?<![a-z])(door(?!s[ _.-]*[a-z])|drawer.*front|front|fascia|^s_d[a-z]*(?![a-z]))", re.I)
 NOT_FRONT = re.compile(r"box|rail|frame|stretcher|hinge|slide|handle|pull|knob|^hw[ _]", re.I)
 HANDLE = re.compile(r"handle|pull|knob", re.I)
 # Whole names only: "Wall cabinet" is a cabinet.

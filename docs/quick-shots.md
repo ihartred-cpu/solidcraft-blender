@@ -56,14 +56,14 @@ An L or U kitchen gets a wall behind each run and is only photographed from its 
 ## How long it takes
 
 Measured on an RTX 3080 with the demo kitchen, with Blender's factory settings and
-before any grading:
+before any grading. The sweep and the tour were timed on the workbench:
 
 | | Time |
 |---|---|
 | The first six shots, Quick | about 20 seconds |
 | The first six shots, Final | 7 min 14 s |
-| A 4 second sweep at 640 px, GIF and MP4 | about 35 seconds |
-| A tour at 640 px with two or three stops, GIF and MP4 | 1 min 15 s to 1 min 30 s |
+| A 4 second sweep at 640 px, GIF and MP4 | about 20 seconds |
+| A tour at 640 px with two or three stops, GIF and MP4 | about 50 seconds |
 
 A tour runs 7 to 9 seconds. At 640 px its GIF is about 10 MB and the MP4 under 1 MB. At 480 px the GIF is about
 half that. Many chat apps limit the size of a file, so the MP4 is the easier one to post.
@@ -73,5 +73,6 @@ Render Devices**.
 
 ## Naming
 
-It finds the fronts by name: parts with *door*, *drawer front*, *front* or *fascia* in them. The
+It finds the fronts by name: parts with *door*, *drawer front*, *front* or *fascia* in them, and Cabinet
+Vision's `S_DSLAB`. The
 close-up looks for a *handle*, *pull* or *knob*, and uses the corner of a front if there isn't one.

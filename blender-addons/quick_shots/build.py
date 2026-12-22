@@ -815,10 +815,12 @@ def use_gpu(scene):
         prefs = bpy.context.preferences.addons["cycles"].preferences
         if prefs.compute_device_type != "NONE" and any(d.use and d.type != "CPU" for d in prefs.devices):
             scene.cycles.device = "GPU"
+            # Blender turns this off by itself on cards that can't do it. On the CPU it takes longer than the picture
+            scene.cycles.denoising_use_gpu = True
             return True
     except (KeyError, AttributeError):
         pass
-    scene.cycles.device = "CPU"
+    scene.cycles.device, scene.cycles.denoising_use_gpu = "CPU", False
     return False
 
 

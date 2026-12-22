@@ -2,7 +2,8 @@
 
 **Turn a SolidCraft cabinet design into finished pictures.** Export the design from SolidCraft, open it
 in Blender, and pick your wood and hardware. You get a set of rendered pictures with real wood grain,
-hinges and pulls, and doors that open, plus a short moving GIF.
+hinges and pulls, and doors that open, plus a short moving GIF. The Blender half also takes Cabinet Vision and
+PYTHA jobs.
 
 ![A demo kitchen in teak with a marble counter](docs/images/hero.jpg)
 
@@ -43,15 +44,29 @@ Each tool hands its work to the next, so a change to the cabinet is an export aw
 The names are what make it work. Handoff knows which boards swing or slide, and where each hinge goes,
 because Woodwork named them. Boards you draw yourself get their wood too, but no hinges and no movement.
 
+## Cabinet Vision and PYTHA
+
+Handoff and Quick Shots also take jobs from these two. You skip the SolidCraft steps: import the job into
+Blender, press **All of it**, then set up your shots.
+
+| | Import it with | Confirmed working | Not yet |
+|---|---|---|---|
+| **Cabinet Vision** `.dae` | [Cabinet Vision to Blender](https://github.com/ihartred-cpu/Cabinet-Vision-to-Blender) | Doors, drawers and rollouts open, LEGRABOX drawers too. Metal parts get their finishes, and woods are picked from the material names | Fronts exported without hinges stay shut. Bare CV colours need a wood picked by hand. Corner and angled cabinets are untested |
+| **PYTHA** `.glb` | Blender's own glTF import | Doors open on their LH or RH side, drawers open with their boxes and handles, and woods are picked from the material names | Only tried on base cabinets with Kitchen Wizard's group names. Grain always runs along a board's longest side |
+
+Both keep the hinges, runners and handles from the job. The hardware picker doesn't swap them yet.
+[Steps and known gaps](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/other-programs.md)
+
 ## Install
 
-You need three files: one for SolidCraft and two for Blender (4.2 or newer, tested on 5.2).
+You need three files: one for SolidCraft and two for Blender (4.2 or newer, tested on 5.2). For Cabinet Vision or
+PYTHA jobs you only need the two for Blender, plus the importer above for Cabinet Vision.
 
 | Download | Where it goes |
 |---|---|
 | [SolidCraft plugin](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/solidcraft-plugin-blender-handoff-0.2.1.zip) | In SolidCraft, **Preferences > Plugins > Install plugin…**, then choose a folder for the exports |
-| [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff-0.7.2.zip) | Drag the zip into the Blender window |
-| [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots-0.3.0.zip) | Drag the zip into the Blender window |
+| [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff-0.8.0.zip) | Drag the zip into the Blender window |
+| [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots-0.3.1.zip) | Drag the zip into the Blender window |
 
 ## From design to pictures
 
@@ -90,6 +105,7 @@ press **All of it**. With nothing else added, you get this:
   and different woods for fronts and cabinets.
 - [Handoff](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/handoff.md): your own hardware models, glass, wood lists in a file, and what to do
   if the wood doesn't change.
+- [Cabinet Vision and PYTHA jobs](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/other-programs.md): how to import them, what works and what doesn't yet.
 - [Quick Shots](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/quick-shots.md): every option, and how long renders take.
 - [How the pictures were made](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/pictures.md): the other tools and the hand edits.
 - [Working on the code](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/building.md): what's in each folder, and how to build it.

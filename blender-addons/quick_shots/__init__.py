@@ -13,7 +13,7 @@ scene you were working in keeps its cameras, lights, world and render settings.
 bl_info = {
     "name": "Quick Shots",
     "author": "Nick",
-    "version": (0, 3, 0),
+    "version": (0, 3, 1),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Quick Shots",
     "description": "Backdrop, lights and cameras fitted to your cabinets, rendered as a set",

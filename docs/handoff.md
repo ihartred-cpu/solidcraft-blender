@@ -2,7 +2,8 @@
 
 The Handoff add-on finishes an imported kitchen: wood, detailed hardware, real glass, and
 doors and drawers that open. Woods and hardware are picked in the sidebar. The woods have their own guide:
-[Picking materials](materials.md). This page covers the rest.
+[Picking materials](materials.md). Jobs from Cabinet Vision and PYTHA have
+[one too](other-programs.md). This page covers the rest.
 
 A file called `looks.json` is optional. It can list the wood, the glass and how far things open, so a shop
 can pass one setup around.

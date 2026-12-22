@@ -1,0 +1,63 @@
+# Cabinet Vision and PYTHA jobs
+
+Handoff was made for SolidCraft exports, but it can also read jobs from Cabinet Vision and PYTHA. It knows how each
+program names its parts, so it can tell a door from a drawer front and find what moves with it. You don't
+need SolidCraft or its plugin for this.
+
+Start in an empty Blender file, with the Handoff and Quick Shots add-ons installed.
+
+## Cabinet Vision
+
+1. In Cabinet Vision, export the job as `.dae` and save it as **UTF-8**.
+2. Install [Cabinet Vision to Blender](https://github.com/ihartred-cpu/Cabinet-Vision-to-Blender) and import the file
+   with it, at its default settings. Blender 5 can't open `.dae` files by itself.
+3. Press N in the 3D view, open **Handoff** and press **All of it**.
+4. Shoot it with **Quick Shots**.
+
+**What works**
+
+- Doors swing on the side their hinge cups are on.
+- Drawers and rollouts slide out with their boxes. LEGRABOX sides move with them, and a rollout behind doors waits
+  until the doors are open.
+- Hinges, runners and LEGRABOX sides get metal finishes. Drill marks are hidden.
+- Materials with a wood in their name, such as *WoodCherry*, get that wood.
+
+**What doesn't yet**
+
+- A front that was exported without hinge parts stays shut. That's fine for fillers, but it also happened to flaps
+  and tall doors.
+- When both halves of a runner are named `CHROME`, they stay on the cabinet while the drawer slides out.
+- Plain Cabinet Vision colours have no name to go by. They're listed as *CV colour 2* and so on, with the parts that
+  use them, and you pick the wood under **Materials**.
+- Corner and angled cabinets haven't been tested.
+
+## PYTHA
+
+1. In PYTHA, export the job as `.glb`.
+2. In Blender, use **File > Import > glTF 2.0**.
+3. Press N in the 3D view, open **Handoff** and press **All of it**.
+4. Shoot it with **Quick Shots**.
+
+**What works**
+
+- Doors swing on their hinge side. It's read from the cup holes in the door, or from the *LH* or *RH* in the
+  group's name.
+- Drawers slide out with their boxes and handles.
+- The grain is laid along each board's longest side. Holes and unnamed fittings are hidden.
+- Materials with a wood in their name get that wood. The rest keep the look they had in PYTHA.
+
+**What doesn't yet**
+
+- It goes by the group names from PYTHA's Kitchen Wizard: *Drawer_1*, *Door LH*, *Drawer Front*, *Drawer Box*,
+  *Handle* and *Carcass*. Cabinets grouped another way won't open.
+- Wide fronts can't have vertical grain yet.
+- Walls, windows and room doors in the job stay in the picture. Hide them before you press **Set up and
+  render**, or select the cabinets and tick **Selected objects only**.
+
+**`.obj` files** work too, but they carry no materials, so there's no wood to pick. In Blender's OBJ import, turn
+on **Split by Group**, and set Scale to 0.0254 if the file is in inches, Forward to Y and Up to Z.
+
+## For both
+
+- The job's own hinges, runners and handles stay as they are. The hardware picker doesn't swap them yet.
+- This was tested on real shop jobs, but only a few. If a part doesn't move, its name is the first thing to check.
