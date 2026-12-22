@@ -1,0 +1,41 @@
+{
+  "looks": {
+    "Birch plywood": {
+      "color": "wood/birch-color.jpg",
+      "roughness": "wood/birch-roughness.jpg",
+      "size_mm": [
+        600,
+        1200
+      ]
+    },
+    "Wood — Cream Birch Uniform Preview": {
+      "color": "wood/birch-color.jpg",
+      "roughness": "wood/birch-roughness.jpg",
+      "size_mm": [
+        600,
+        1200
+      ]
+    },
+    "Oak": {
+      "color": "wood/oak-color.jpg",
+      "roughness": "wood/oak-roughness.jpg",
+      "size_mm": [
+        600,
+        1200
+      ]
+    }
+  },
+  "glass": {
+    "default": "clear"
+  },
+  "fronts": {
+    "door_angle_deg": 75,
+    "drawer_open": 0.6,
+    "frames": [
+      1,
+      40,
+      80,
+      120
+    ]
+  }
+}

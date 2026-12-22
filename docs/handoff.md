@@ -1,0 +1,143 @@
+# The Handoff add-on and looks.json
+
+The Handoff add-on finishes an imported kitchen: your wood photos, detailed hardware, real glass, and
+doors and drawers that open. Hardware is picked in the sidebar. A file called `looks.json` lists the wood,
+and can also set the glass and how far things open.
+[examples/looks.json](../examples/looks.json) is a working one to copy.
+
+In Blender it lives in the 3D view's sidebar (press N) under **Handoff**. Pick your `looks.json`, then
+press **All of it**, or run one step at a time.
+
+Import the `.usdz` with **Scene Instancing** unticked. With it ticked, Blender leaves the plain
+hardware out. File paths in `looks.json` can be full paths, or relative to the file itself.
+
+## Wood photos
+
+```json
+"looks": {
+  "Birch plywood": {"color": "wood/oak-color.jpg", "roughness": "wood/oak-roughness.jpg", "size_mm": [600, 1200]},
+  "Oak":           {"color": "oak.jpg", "size_mm": [1200, 600], "grain": "horizontal"},
+  "MDF":           {"rgb": "#b49a7c", "roughness_value": 0.8}
+}
+```
+
+| Setting | What it does |
+|---|---|
+| `color` | The photo. Use `rgb` instead for a plain colour. |
+| `size_mm` | The photo's real width and height, so the grain comes out life size. |
+| `grain` | Which way the grain runs in the photo: `vertical` (the default) or `horizontal`. |
+| `roughness`, `normal` | Optional maps to go with the photo. Normal maps are the OpenGL kind. |
+| `roughness_value` | 0 is a mirror, 1 is fully matte. Used when there's no roughness map. |
+| `random_offset` | On by default: each board starts at a different spot in the photo. |
+
+Each board keeps the grain direction SolidCraft gave it.
+
+**If nothing changes,** the name doesn't match. The key has to be the start of the material's name in
+Blender, which is usually the SolidCraft material, such as `Birch_plywood_Blender_12`. When that material
+has an appearance of its own, Blender shows the appearance's name instead. The message after **Wood
+photos** lists the names that nothing matched. You can also click a board, look at its Material tab, and
+use that name without the last part (`_Blender_12`). Spaces and underscores count as the same.
+
+## Hardware
+
+Woodwork sends hinges and runners over as simple stand-ins. Choose what replaces them in the **Hardware**
+panel, then press **Put the hardware on** (or **All of it**). Change a dropdown and press it again to swap
+them all. The models are shared, so a big kitchen stays light.
+
+Simple hinges, plates, runners, bar pulls and round knobs are built in. **Make these my defaults** starts
+every new scene on what's picked now.
+
+### Pulls and knobs
+
+Woodwork exports the handle holes but no handles. The add-on finds the holes: two get a pull, stretched to
+fit, and one gets a knob. **Pulls on** decides the rest:
+
+| Choice | What gets one |
+|---|---|
+| Handle holes | Only fronts with holes drilled for a handle. This is the default. |
+| Holes, and the usual spot on the rest | Every front. Ones without holes get it where Woodwork would have drilled. |
+| No pulls | Nothing. |
+
+The second choice also puts pulls on doors meant to have none, so decide per job. A corner door's return
+leaf never gets one.
+
+### Adding your own model
+
+For a real hinge or runner, download the part from its maker and keep it on your own computer. Makers
+don't generally let you pass their CAD on, so don't add it to a copy of this project.
+[hardware-demo.blend](../examples/hardware-demo.blend) has plain home-made parts to practise on.
+
+1. Open **Line up a new model**, choose what it's **For**, and pick the **File**. It reads `.dae`, `.glb`,
+   `.fbx`, `.obj`, `.stl`, `.usd` and `.blend`. For a `.blend`, also name the **Collection** to
+   use. **Look at a hardware file** opens it by itself and lists its parts.
+2. Fill in which **Parts** move with the front, which **Stay on the cabinet**, and which **Run out half
+   way**. A `*` matches anything.
+3. Adjust **Turn** and **Move**, pressing **Try it** each time, until it sits right on the stand-ins.
+4. Give it a **Name** and press **Save as a choice**. It's now in the dropdown.
+
+A side-mount runner has three members. Save each one under the same name.
+
+| Setting | What it does |
+|---|---|
+| Fit | **File's origin** uses the file's own zero point, **Centre** centres it on the stand-in. |
+| Hand | Which way the file is drawn. The other side gets its mirror image. |
+| Keep | The share of triangles to keep. 0.3 is usually hard to tell from the original. |
+| Screw spacing | For pulls: the spacing it's drawn at, so it can be stretched to the holes. |
+
+Where a model's zero point and axes should be:
+
+- **Hinge:** the cup's centre on the back of the door. -Y points out through the door, +X away from the
+  hinge edge, Z along it.
+- **Plate:** +Y off the cabinet side, X along its depth.
+- **Runner:** the front end, running back along +Y, Z up.
+- **Pull:** on the door's face, midway between the screws. X runs along the screws, -Y out of the door.
+
+### Where your choices are kept
+
+Set a **Hardware folder** under **Edit > Preferences > Add-ons > Blender Handoff**. Your choices are saved
+there in `hardware.json`, and models inside the folder move with it, so a shop can share one on a network
+drive. Without one they go in Blender's own user folder. Updating the add-on doesn't touch either.
+
+### Hardware in looks.json
+
+A job's `looks.json` can name its hardware too. It then shows up in the dropdowns as **As in looks.json**
+and is used first. **Keep looks.json's hardware as choices** saves it for other jobs.
+
+```json
+"hardware": {
+  "HW hinge": {"file": "hardware-demo.blend", "collection": "Hinge cup", "fit": "origin",
+               "stay": {"collection": "Hinge arm"}},
+  "HW slide under *": {
+    "file": "D:/CAD/my-runner.dae", "fit": "origin", "hand": "+x", "offset_mm": [6, 0, 0],
+    "pick": ["drawer-part*"],
+    "stay": {"pick": ["cabinet-part*"]},
+    "half": {"pick": ["carriage-part*"]},
+    "lighten": 0.3
+  }
+}
+```
+
+The names to use are `HW hinge`, `HW hinge crank *`, `HW hinge plate`, `HW slide cabinet *`,
+`HW slide middle *`, `HW slide drawer *` and `HW slide under *` (undermount). `pick` is the parts that move,
+`rotate_deg`, `offset_mm`, `scale` and `units` line the model up, `"colors": "file"` keeps the maker's flat
+CAD colours, and `finish` changes single parts, such as `{"cap*": "brushed nickel"}`.
+
+## Glass
+
+Woodwork's glass panes become real glass on their own. An aluminum door's insert picks its kind (satin,
+grey, bronze, reeded, low iron, backpainted). `"glass": {"default": "clear"}` sets the rest. This has
+been tried on a test pane only, not on a real kitchen with glass doors.
+
+## Doors and drawers
+
+Every door and drawer follows one slider, **Open** in the sidebar, from 0 to 1. It's also keyed over
+time: closed, open, closed. Quick Shots uses that for its doors-open picture and its sweep.
+
+```json
+"fronts": {"door_angle_deg": 100, "drawer_open": 0.6, "frames": [1, 40, 80, 120]}
+```
+
+- `drawer_open` is a share of the runner's length.
+- Everything opens together, so neighbours in a tight corner can pass through each other.
+- The return leaf of a corner cabinet's door swings with the first.
+- A door with no hinges, or a drawer with no runners, doesn't move.

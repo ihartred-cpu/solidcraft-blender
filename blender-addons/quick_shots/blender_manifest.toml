@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+id = "quick_shots"
+version = "0.1.2"
+name = "Quick Shots"
+tagline = "Backdrop, lights, cameras and a render set for your cabinets"
+maintainer = "Nick (ihartred-cpu)"
+type = "add-on"
+tags = ["Render", "Lighting", "Camera"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Write the finished renders to a folder"

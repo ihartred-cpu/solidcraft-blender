@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+id = "blender_handoff"
+version = "0.4.2"
+name = "Blender Handoff"
+tagline = "Wood photos, hardware, glass and opening doors for SolidCraft"
+maintainer = "Nick (ihartred-cpu)"
+type = "add-on"
+tags = ["Import-Export", "Material", "Animation"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Read your photos and models, and save your hardware picks"

@@ -1,0 +1,7 @@
+target/
+dist/
+__pycache__/
+*.blend1
+.~*.lock
+# Blender's and SolidCraft's own output
+/renders/

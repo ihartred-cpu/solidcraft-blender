@@ -1,0 +1,744 @@
+{
+  "id": "blender-handoff",
+  "name": "Blender Handoff",
+  "version": "0.2.0",
+  "description": "Wood textures with the grain along each board, then a .usdz that Blender opens with them on.",
+  "capabilities": [
+    "commands@0.2"
+  ],
+  "runtime": {
+    "module": "blender-handoff.wasm",
+    "ribbon_groups": [
+      {
+        "label": "Blender",
+        "icon": "icons/export.svg",
+        "entries": [
+          "textures",
+          "export"
+        ]
+      }
+    ],
+    "entries": [
+      {
+        "name": "textures",
+        "effect": "edit",
+        "job": true,
+        "slots": [
+          {
+            "kind": "menu",
+            "name": "Wood textures"
+          },
+          {
+            "kind": "ribbon",
+            "name": "Wood textures"
+          }
+        ],
+        "input_schema": {
+          "type": "object",
+          "x-solidcraft-icon": "icons/textures.svg",
+          "x-solidcraft-field-order": "declared",
+          "required": [
+            "setup",
+            "grain",
+            "scale",
+            "plywood",
+            "oak",
+            "hardwood",
+            "softwood",
+            "mdf",
+            "melamine",
+            "hardware"
+          ],
+          "properties": {
+            "setup": {
+              "type": "string",
+              "title": "Render setup",
+              "description": "The render setup the textures are saved in; Export for Blender reads it.",
+              "default": "Blender",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "grain": {
+              "type": "string",
+              "title": "Grain runs",
+              "description": "Along each board's longest side, or up and down on every board that stands (doors, sides, fronts).",
+              "default": "longest",
+              "oneOf": [
+                {
+                  "const": "longest",
+                  "title": "Along the longest side"
+                },
+                {
+                  "const": "upright",
+                  "title": "Vertical on standing boards"
+                }
+              ]
+            },
+            "scale": {
+              "type": "number",
+              "title": "Grain scale",
+              "description": "Size of the wood pattern: 2 makes the figure twice as large.",
+              "default": 1,
+              "minimum": 0.1,
+              "maximum": 10
+            },
+            "plywood": {
+              "type": "string",
+              "title": "Plywood",
+              "description": "Birch plywood, ACX, veneered board.",
+              "default": "birch",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "oak": {
+              "type": "string",
+              "title": "Oak",
+              "description": "Oak and oak veneer.",
+              "default": "oak",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "hardwood": {
+              "type": "string",
+              "title": "Hardwood",
+              "description": "Hardwood timber, walnut, maple, cherry, face frames.",
+              "default": "walnut",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "softwood": {
+              "type": "string",
+              "title": "Softwood",
+              "description": "Softwood timber, pine.",
+              "default": "beech",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "mdf": {
+              "type": "string",
+              "title": "MDF",
+              "description": "MDF, HDF, particle board.",
+              "default": "mdf",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "melamine": {
+              "type": "string",
+              "title": "Melamine and paint",
+              "description": "White melamine, painted or lacquered boards.",
+              "default": "white",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "hardware": {
+              "type": "string",
+              "title": "Hardware",
+              "description": "Hinges, slides and other fittings (bodies named HW ...): plated zinc, or leave their colour.",
+              "default": "zinc",
+              "oneOf": [
+                {
+                  "const": "zinc",
+                  "title": "Zinc"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            }
+          }
+        }
+      },
+      {
+        "name": "export",
+        "effect": "edit",
+        "job": true,
+        "slots": [
+          {
+            "kind": "menu",
+            "name": "Export for Blender"
+          },
+          {
+            "kind": "ribbon",
+            "name": "Export for Blender"
+          }
+        ],
+        "input_schema": {
+          "type": "object",
+          "x-solidcraft-icon": "icons/export.svg",
+          "x-solidcraft-field-order": "declared",
+          "required": [
+            "file",
+            "textures",
+            "quality",
+            "setup",
+            "grain",
+            "scale",
+            "plywood",
+            "oak",
+            "hardwood",
+            "softwood",
+            "mdf",
+            "melamine",
+            "hardware"
+          ],
+          "properties": {
+            "file": {
+              "type": "string",
+              "title": "File name",
+              "description": "Written as <name>.usdz in the folder you chose when installing.",
+              "default": "design",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "textures": {
+              "type": "boolean",
+              "title": "Texture the boards first",
+              "description": "Off: export with the render setup as it is, keeping your own changes to it.",
+              "default": true
+            },
+            "quality": {
+              "type": "string",
+              "title": "Mesh quality",
+              "description": "How closely the mesh follows curved faces.",
+              "default": "standard",
+              "oneOf": [
+                {
+                  "const": "standard",
+                  "title": "Standard"
+                },
+                {
+                  "const": "fine",
+                  "title": "Fine"
+                },
+                {
+                  "const": "finest",
+                  "title": "Finest"
+                }
+              ]
+            },
+            "setup": {
+              "type": "string",
+              "title": "Render setup",
+              "description": "The render setup the textures are saved in; Export for Blender reads it.",
+              "default": "Blender",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "grain": {
+              "type": "string",
+              "title": "Grain runs",
+              "description": "Along each board's longest side, or up and down on every board that stands (doors, sides, fronts).",
+              "default": "longest",
+              "oneOf": [
+                {
+                  "const": "longest",
+                  "title": "Along the longest side"
+                },
+                {
+                  "const": "upright",
+                  "title": "Vertical on standing boards"
+                }
+              ]
+            },
+            "scale": {
+              "type": "number",
+              "title": "Grain scale",
+              "description": "Size of the wood pattern: 2 makes the figure twice as large.",
+              "default": 1,
+              "minimum": 0.1,
+              "maximum": 10
+            },
+            "plywood": {
+              "type": "string",
+              "title": "Plywood",
+              "description": "Birch plywood, ACX, veneered board.",
+              "default": "birch",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "oak": {
+              "type": "string",
+              "title": "Oak",
+              "description": "Oak and oak veneer.",
+              "default": "oak",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "hardwood": {
+              "type": "string",
+              "title": "Hardwood",
+              "description": "Hardwood timber, walnut, maple, cherry, face frames.",
+              "default": "walnut",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "softwood": {
+              "type": "string",
+              "title": "Softwood",
+              "description": "Softwood timber, pine.",
+              "default": "beech",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "mdf": {
+              "type": "string",
+              "title": "MDF",
+              "description": "MDF, HDF, particle board.",
+              "default": "mdf",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "melamine": {
+              "type": "string",
+              "title": "Melamine and paint",
+              "description": "White melamine, painted or lacquered boards.",
+              "default": "white",
+              "oneOf": [
+                {
+                  "const": "birch",
+                  "title": "Birch grain"
+                },
+                {
+                  "const": "oak",
+                  "title": "Oiled oak"
+                },
+                {
+                  "const": "walnut",
+                  "title": "Walnut"
+                },
+                {
+                  "const": "beech",
+                  "title": "Sanded beech"
+                },
+                {
+                  "const": "mdf",
+                  "title": "Raw MDF"
+                },
+                {
+                  "const": "white",
+                  "title": "Matte white paint"
+                },
+                {
+                  "const": "cork",
+                  "title": "Cork"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            },
+            "hardware": {
+              "type": "string",
+              "title": "Hardware",
+              "description": "Hinges, slides and other fittings (bodies named HW ...): plated zinc, or leave their colour.",
+              "default": "zinc",
+              "oneOf": [
+                {
+                  "const": "zinc",
+                  "title": "Zinc"
+                },
+                {
+                  "const": "none",
+                  "title": "Leave as is"
+                }
+              ],
+              "x-solidcraft-section": "Looks"
+            }
+          }
+        }
+      }
+    ],
+    "commands": [
+      "render.scene",
+      "inspect.measure",
+      "render.settings.set",
+      "render.library.surface.bind",
+      "file.export",
+      "appearance.assign"
+    ],
+    "permissions": {
+      "command_groups": [
+        "file"
+      ],
+      "files": [
+        {
+          "name": "output",
+          "read": true,
+          "write": true
+        }
+      ]
+    },
+    "limits": {
+      "fuel": 20000000000,
+      "memory_mib": 128,
+      "deadline_ms": 30000
+    }
+  }
+}
