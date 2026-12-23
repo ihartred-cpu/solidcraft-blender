@@ -17,7 +17,7 @@ Install the Handoff and Quick Shots add-ons first. For Cabinet Vision and PYTHA,
 **What works**
 
 - Doors swing on the side their hinge cups are on.
-- Drawers and rollouts slide out with their boxes. LEGRABOX sides move with them, and a rollout behind doors waits
+- Drawers and rollouts slide out with their boxes. [LEGRABOX](#legrabox) sides move with them, and a rollout behind doors waits
   until the doors are open.
 - Hinges, runners and LEGRABOX sides get metal finishes. Drill marks are hidden.
 - Materials with a wood in their name, such as *WoodCherry*, get that wood.
@@ -30,6 +30,12 @@ Install the Handoff and Quick Shots add-ons first. For Cabinet Vision and PYTHA,
 - Plain Cabinet Vision colours have no name to go by. They're listed as *CV colour 2* and so on, with the parts that
   use them, and you pick the wood under **Materials**.
 - Corner and angled cabinets haven't been tested.
+
+### LEGRABOX
+
+LEGRABOX drawers need the LEGRABOX package for Cabinet Vision. It isn't built in, and not every shop runs it, because it
+was broken for several versions. Handoff doesn't add the metal sides itself: it finds the ones the package puts in
+the job. We tested it on a job made with scripts based on that package, not with the package as it comes.
 
 ## PYTHA
 

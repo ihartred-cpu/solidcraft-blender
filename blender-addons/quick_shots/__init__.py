@@ -13,7 +13,7 @@ scene you were working in keeps its cameras, lights, world and render settings.
 bl_info = {
     "name": "Quick Shots",
     "author": "Nick",
-    "version": (0, 3, 1),
+    "version": (0, 3, 2),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Quick Shots",
     "description": "Backdrop, lights and cameras fitted to your cabinets, rendered as a set",
@@ -40,7 +40,7 @@ SHOTS = [
     ("DETAIL", "Close-up", "Close on a handle, or on the corner of a front when there is none", 16),
     ("OPEN", "Doors open", "Three-quarter view at the frame where the doors and drawers are "
      "furthest open. Needs an animation", 32),
-    ("DRAWER", "Drawer detail", "Close on the box of an open drawer: its corner, its side and the runner. "
+    ("DRAWER", "Drawer detail", "Looking down into an open drawer: the bottom, the sides and the top of its front. "
      "Needs an animation", 64),
     ("INSIDE", "Interior detail", "Close on the inside of an open cabinet: the side, a shelf edge and a "
      "hinge. Needs an animation", 128),

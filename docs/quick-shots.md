@@ -32,13 +32,14 @@ cabinets. With no detail shots ticked there is nothing to zoom to.
 ## The detail shots
 
 - **Close-up** goes to the handle the camera sees best, or the corner of a front if there isn't one.
-- **Drawer detail** looks into an open drawer: the corner of the box, its side and the runner.
+- **Drawer detail** looks down into an open drawer: the bottom, the sides and the top edge of its front.
 - **Interior detail** looks inside an open cabinet: the side, a shelf edge and a hinge. It gets a longer
   exposure than the others, because it's dark in there.
 
 The last two need doors and drawers that open, which Handoff adds. Each picks one the camera can really see
 into. If there isn't one, that shot is skipped and **What it worked out** in the panel says why. When every
-drawer in a stack is open, it's usually the top one you'll see.
+drawer in a stack is fully open, that's the top one. Open them like steps, the bottom one furthest, and you see
+into the lower ones too.
 
 ## Your render settings
 

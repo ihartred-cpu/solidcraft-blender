@@ -220,15 +220,38 @@ def detail_target(stage, all_parts, toward, distance):
     return best(spots)[1], "corner"
 
 
-def openness(stage, points, camera):
-    """The share of `points` that nothing stands in front of, seen from `camera`."""
+def clear_views(stage, points, camera):
+    """Which of `points` can be seen from `camera`, as a list of true and false."""
     scene, layer = stage.scene, stage.scene.view_layers[0]
-    clear = 0
+    clear = []
     for p in points:
         ray = camera - Vector(p)
         start = Vector(p) + ray.normalized() * 0.004 * stage.metre
-        clear += not scene.ray_cast(layer.depsgraph, start, ray.normalized(), distance=ray.length)[0]
-    return clear / len(points)
+        clear.append(not scene.ray_cast(layer.depsgraph, start, ray.normalized(), distance=ray.length)[0])
+    return clear
+
+
+def openness(stage, points, camera):
+    """The share of `points` that nothing stands in front of, seen from `camera`."""
+    return sum(clear_views(stage, points, camera)) / len(points)
+
+
+def has_room(stage, place):
+    """Can a camera stand at `place`? Not close to anything, and not under a shelf or a cabinet's top:
+    the view may be clear from inside an open wall cabinet, but the tour can't fly in there."""
+    scene, metre = stage.scene, stage.metre
+    depsgraph = scene.view_layers[0].depsgraph
+    if scene.ray_cast(depsgraph, place, Vector((0, 0, 1)), distance=1.5 * metre)[0]:
+        return False
+    rays = (Vector((x, y, z)) for x in (-1, 0, 1) for y in (-1, 0, 1) for z in (-1, 0, 1) if x or y or z)
+    if any(scene.ray_cast(depsgraph, place, d.normalized(), distance=0.15 * metre)[0] for d in rays):
+        return False
+    # and a way in from the middle of the room, a little wider than the camera
+    way = Vector(stage.mid) + direction(stage.view) * 2 * stage.radius - place
+    way.z = 0.0
+    beside = Vector((-way.y, way.x, 0)).normalized() * 0.15 * metre
+    return not any(scene.ray_cast(depsgraph, place + b, way.normalized(), distance=way.length)[0]
+                   for b in (beside, -beside))
 
 
 def tilted(angle, pitch):
@@ -242,19 +265,12 @@ def span(part, axis):
     return float(d.min()), float(d.max())
 
 
-def runs_under(part, across, out, face, bottom, metre):
-    """Is `part` a runner that carries the box from below: long, slim, and just inside its side?"""
-    w, d, z = span(part, across), span(part, out), span(part, np.array((0.0, 0.0, 1.0)))
-    return (d[1] - d[0] > 0.2 * metre and w[1] - w[0] < 0.09 * metre and z[1] - z[0] < 0.08 * metre
-            and abs(sum(w) / 2 - face) < 0.06 * metre and bottom - 0.06 * metre < z[0] < bottom + 0.005 * metre
-            and z[1] < bottom + 0.03 * metre)
-
-
 def drawer_target(stage, closed, opened, distance):
-    """(point, direction to the camera) for the box of an open drawer, or None. The camera looks down
-    past the end of the drawer front, at the corner where the side meets it. On undermount runners the side
-    is clean, so the camera drops below it to show it whole, with the runner under it."""
+    """(point, direction to the camera, distance) for the box of an open drawer, or None. The camera stands
+    over the open drawer and looks down into it, so the picture shows the bottom, the sides and the front's
+    top edge. `distance` is the one that shows half a metre side to side; a wide box gets more."""
     metre, up = stage.metre, np.array((0.0, 0.0, 1.0))
+    aspect = SHAPES[stage.s.shape]
     found = []
     drawers = [m for m in subject.opening(closed, opened, metre) if m.slides]
     for m in drawers:
@@ -275,36 +291,41 @@ def drawer_target(stage, closed, opened, distance):
         if len(sides) < 2:
             continue
         sides.sort(key=lambda s: s[0])
-        middle = (sides[0][0] + sides[-1][0]) / 2
-        for hand, (_, w, d, h) in ((-1, sides[0]), (1, sides[-1])):
-            face = w[1] if hand > 0 else w[0]
-            reach = min(d[1] - d[0], float(np.linalg.norm(m.shift)))  # how much of the side is out
+        left, right = sides[0][1][1], sides[-1][1][0]  # the inside faces
+        d, h = sides[0][2], sides[0][3]
+        reach = min(d[1] - d[0], float(np.linalg.norm(m.shift)))  # how much of the box is out
 
-            def at(a, b, z):
-                return across * a + out * b + up * z
-            under = any(runs_under(p, across, out, face, h[0], metre) for p in opened)
-            target = at(face, d[1] - min(0.13 * metre, reach * 0.4),
-                        (h[0] + h[1]) / 2 if under else h[1] - 0.05 * metre)
-            show = [at(face + hand * 0.002 * metre, d[1] - reach * t, h[0] + (h[1] - h[0]) * k)
-                    for t in (0.2, 0.45, 0.7) for k in ((0.1, 0.9) if under else (0.5, 0.9))]  # the outside of the side
-            if not under:
-                show += [at(face + (middle - face) * t, d[1] - reach * k, h[1])
-                         for t in (0.25, 0.6) for k in (0.25, 0.6)]  # into the box
-            for yaw, like in ((58, 1.0), (48, 0.95), (68, 0.95), (38, 0.8)):
-                toward = tilted(angle + hand * math.radians(yaw), -9 if under else 32)
-                seen = openness(stage, show, Vector(target) + toward * distance)
-                near = float(target @ np.array(direction(stage.view))) / stage.radius
-                found.append((seen * like + 0.02 * near, seen, target, toward))
+        def at(a, b, z):
+            return across * (left + (right - left) * a) + out * (d[1] - reach * b) + up * (h[0] + (h[1] - h[0]) * z)
+        rows = (0.1, 0.25, 0.4, 0.55, 0.7, 0.85)
+        bottom = [at(a, b, 0.2) for b in rows for a in (0.15, 0.5, 0.85)]
+        for pitch in (46, 54, 38):
+            low = math.radians(pitch)
+            for hand in (-1, 1):
+                for yaw, like in ((20, 1.0), (28, 0.97), (38, 0.92)):
+                    toward = tilted(angle + hand * math.radians(yaw), pitch)
+                    # how much of the bottom shows: the drawer above may cover the back of it
+                    clear = clear_views(stage, bottom, Vector(at(0.5, 0.3, 0.5)) + toward * distance * 1.5)
+                    seen = sum(clear) / len(clear)
+                    back = max((b for i, b in enumerate(rows) if sum(clear[i * 3:i * 3 + 3]) > 1), default=0)
+                    target = at(0.5, back / 2, 0.35)
+                    tall = back * reach * math.sin(low) + (z_hi - z_lo) * math.cos(low)
+                    width = min(max((f_hi - f_lo) * 1.35, tall * aspect * 1.35, 0.4 * metre), 1.5 * metre)
+                    near = float(target @ np.array(direction(stage.view))) / stage.radius
+                    away = distance * width / (0.5 * metre)
+                    if not has_room(stage, Vector(target) + toward * away):
+                        like *= 0.1
+                    found.append((seen * like * reach / metre + 0.01 * near, seen, target, toward, away))
     if not found:
         return None, "no drawer has a box behind its front" if drawers else "no drawer slides open"
     best = max(found, key=lambda f: f[0])
-    if best[1] < 0.6:
+    if best[1] < 0.3:
         return None, "every drawer is hidden behind something"
-    return (Vector(best[2]), best[3]), ""
+    return (Vector(best[2]), best[3], best[4]), ""
 
 
 def inside_target(stage, closed, opened, distance):
-    """(point, direction to the camera) for the inside of an open cabinet, or None: where a shelf meets
+    """(point, direction to the camera, distance) for the inside of an open cabinet, or None: where a shelf meets
     the side the door hangs on, near a hinge when there is one."""
     metre, up = stage.metre, np.array((0.0, 0.0, 1.0))
     found = []
@@ -367,7 +388,7 @@ def inside_target(stage, closed, opened, distance):
     best = max(found, key=lambda f: (f[1] >= 0.75, f[0]))
     if best[1] < 0.6:
         return None, "every cabinet is hidden behind something"
-    return (Vector(best[2]), best[3]), ""
+    return (Vector(best[2]), best[3], distance), ""
 
 
 def eye_level(stage):
@@ -467,12 +488,12 @@ def make_cameras(stage, all_parts, moves):
         if not found:
             stage.notes.append(f"{name} skipped: {why}")
             continue
-        target, toward = found
-        ob = camera(name, target + toward * (width * focal / SENSOR), look_from(toward), focal)
+        target, toward, distance = found
+        ob = camera(name, target + toward * distance, look_from(toward), focal)
         ob["qs_frame"] = moves[1]
         ob["qs_stops"] = stops  # it's dark inside a cabinet: a longer exposure, as a photographer would
         ob.data.dof.use_dof = True
-        ob.data.dof.focus_distance = width * focal / SENSOR
+        ob.data.dof.focus_distance = distance
         ob.data.dof.aperture_fstop = 8.0 / metre  # sharp from the front edge to the hinge, soft beyond
     cams = cameras(stage.scene)
     if not cams:

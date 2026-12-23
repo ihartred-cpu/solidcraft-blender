@@ -52,7 +52,7 @@ Blender, press **All of it**, then set up your shots.
 
 | | Import it with | Confirmed working | Not yet |
 |---|---|---|---|
-| **Cabinet Vision** `.dae` | [Cabinet Vision to Blender](https://github.com/ihartred-cpu/Cabinet-Vision-to-Blender) | Doors, drawers and rollouts open, LEGRABOX drawers too. Metal parts get their finishes, and woods are picked from the material names | Fronts exported without hinges stay shut. Bare CV colours need a wood picked by hand. Corner and angled cabinets are untested |
+| **Cabinet Vision** `.dae` | [Cabinet Vision to Blender](https://github.com/ihartred-cpu/Cabinet-Vision-to-Blender) | Doors, drawers and rollouts open. So do LEGRABOX drawers, if your Cabinet Vision has the [LEGRABOX package](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/other-programs.md#legrabox). Metal parts get their finishes, and woods are picked from the material names | Fronts exported without hinges stay shut. Bare CV colours need a wood picked by hand. Corner and angled cabinets are untested |
 | **PYTHA** `.glb` | Blender's own glTF import | Doors open on their LH or RH side, drawers open with their boxes and handles, and woods are picked from the material names | Only tried on base cabinets with Kitchen Wizard's group names. Grain always runs along a board's longest side |
 
 Both keep the hinges, runners and handles from the job. The hardware picker doesn't swap them yet.
@@ -70,8 +70,8 @@ PYTHA jobs you only need the two for Blender, plus the importer above for Cabine
 | Download | Where it goes |
 |---|---|
 | [SolidCraft plugin](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/solidcraft-plugin-blender-handoff-0.2.1.zip) | In SolidCraft, **Preferences > Plugins > Install plugin…**, then choose a folder for the exports |
-| [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff-0.10.0.zip) | Drag the zip into the Blender window |
-| [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots-0.3.1.zip) | Drag the zip into the Blender window |
+| [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff-0.10.1.zip) | Drag the zip into the Blender window |
+| [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots-0.3.2.zip) | Drag the zip into the Blender window |
 
 ## From design to pictures
 

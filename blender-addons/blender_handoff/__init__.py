@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Blender Handoff",
     "author": "Blender Handoff",
-    "version": (0, 10, 0),
+    "version": (0, 10, 1),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Handoff",
     "description": "Finishes a SolidCraft .usdz from Blender Handoff: your wood photos with the grain SolidCraft chose, detailed hardware models, real glass, and doors and drawers that open",
@@ -671,6 +671,7 @@ FINISHES = [
     (("nickel", "vernickel"), (0.76, 0.72, 0.64), 1.0, 0.18),
     (("chrom", "chrome"), (0.80, 0.80, 0.80), 1.0, 0.08),
     (("alu", "edelstahl", "stainless", "steel", "st-"), (0.70, 0.70, 0.70), 1.0, 0.30),
+    (("clip orange",), (0.95, 0.22, 0.008), 0.0, 0.40),  # an undermount's front clips
     (("orange",), (0.85, 0.17, 0.03), 0.0, 0.45),
     (("rubber",), (0.018, 0.019, 0.021), 0.0, 0.62),  # a caster's tread
     (("leg black plastic",), (0.022, 0.022, 0.024), 0.0, 0.42),
@@ -1295,6 +1296,18 @@ def _ball(name, centre, r, finish):
     return bpy.data.objects.new(name, me)
 
 
+def _under_clip():
+    """A placeholder for an undermount's front locking clip, mm, in the runner's frame (+X toward the
+    cabinet side, +Y back): an orange wedge screwed under the drawer bottom behind the box front (16 mm), with its
+    squeeze tab forward. Our own shape, not a maker's."""
+    orange = "clip orange"
+    body = _prism("clip body", [(-6, 16), (-6, 61), (-19, 61), (-36, 31), (-36, 16)], 4.0, 12.8, orange, bevel=1.2)
+    tab = _box("clip release tab", -33, -19, 16, 24, 1.0, 5.0, orange, 1.2)
+    screws = [_hex_screw(f"clip screw {k + 1}", 4.0, "zinc", at=xy, r=3.6, h=1.8, socket=2.0, axis="Z", sign=-1.0,
+                         drive="cross") for k, xy in enumerate(((-28, 29), (-12, 52)))]
+    return [body, tab] + screws
+
+
 def build_builtin(what, length=0.45, cc=PULL_CC, crank=0.0):
     """The objects of built-in model `what` (not linked to any collection)."""
     L = length * 1000
@@ -1374,7 +1387,7 @@ def build_builtin(what, length=0.45, cc=PULL_CC, crank=0.0):
         return _slide_member(what.split()[1], L)
     if what == "under drawer":  # Woodwork's undermount: a bar centred on X, z -1..13, in the drawer
         return [_box("drawer member", -6, 6, 0, L - 10, 1, 12.5, zinc, 0.4),
-                _box("locking device", -30, -6, 8, 60, 6, 12.5, "grey plastic", 1.5)]
+                *_under_clip()]
     if what == "under cabinet":
         return [_box("cabinet profile", -7, 7, 10, L, -12, 1, zinc, 0.4)]
     if what == "under carriage":
@@ -3250,9 +3263,14 @@ def bake_home_builder(scene):
             at = fc.copy()
             at[thin] = fhi[thin] if out[thin] < 0 else flo[thin]  # the front's back face, where the box starts
             at.z = rest[0].z if box else flo.z
-            mk = _marker(new, f"HW_slide_under_{round(depth * 100) * 10}_mm_{report['drawers'] + 1}", groups, at, out,
-                         own=False)  # Home Builder draws no runners or hinges: the picked ones go on
-            _reparent(mk, g)
+            # an undermount runs along each side of the box, a little in from its outer face
+            across = 1 - thin
+            ends = (rest[0][across] + 0.022, rest[1][across] - 0.022) if box else (at[across],)
+            for i, x in enumerate(ends, 1):
+                at[across] = x
+                mk = _marker(new, f"HW_slide_under_{round(depth * 100) * 10}_mm_{(report['drawers'] + 1) * 10 + i}",
+                             groups, at, out, own=False)  # Home Builder draws no runners: the picked ones go on
+                _reparent(mk, g)
             report["drawers"] += 1
             continue
         # the hinge edge: where the door turns about in Home Builder, its pivot (face frame) or its
