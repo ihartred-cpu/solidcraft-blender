@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Blender Handoff",
     "author": "Blender Handoff",
-    "version": (0, 8, 0),
+    "version": (0, 10, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Handoff",
     "description": "Finishes a SolidCraft .usdz from Blender Handoff: your wood photos with the grain SolidCraft chose, detailed hardware models, real glass, and doors and drawers that open",
@@ -665,12 +665,17 @@ FINISHES = [
     (("carbon black", "_blk", " blk"), (0.006, 0.0068, 0.0095), 0.15, 0.40),
     (("silk white", "_wte", " wte"), (0.70, 0.67, 0.62), 0.05, 0.40),
     (("stainless steel", "_ss", " ss"), (0.70, 0.70, 0.69), 1.0, 0.30),
+    (("bright zinc",), (0.74, 0.76, 0.79), 1.0, 0.2),  # a hardware store's ball-bearing slide
     (("zinc", "verzink", "galvan"), (0.66, 0.68, 0.70), 1.0, 0.38),
     (("onyx",), (0.035, 0.033, 0.032), 0.9, 0.28),  # black nickel hinges
-    (("nickel", "vernickel"), (0.76, 0.72, 0.64), 1.0, 0.12),
+    (("nickel", "vernickel"), (0.76, 0.72, 0.64), 1.0, 0.18),
     (("chrom", "chrome"), (0.80, 0.80, 0.80), 1.0, 0.08),
     (("alu", "edelstahl", "stainless", "steel", "st-"), (0.70, 0.70, 0.70), 1.0, 0.30),
     (("orange",), (0.85, 0.17, 0.03), 0.0, 0.45),
+    (("rubber",), (0.018, 0.019, 0.021), 0.0, 0.62),  # a caster's tread
+    (("leg black plastic",), (0.022, 0.022, 0.024), 0.0, 0.42),
+    (("caster core",), (0.05, 0.052, 0.056), 0.0, 0.38),
+    (("caster zinc",), (0.62, 0.64, 0.65), 1.0, 0.27),
     (("schwarz", "black"), (0.02, 0.02, 0.02), 0.0, 0.50),
     (("dunkelgrau", "dark grey", "darkgrey", "anthrazit"), (0.06, 0.065, 0.07), 0.0, 0.50),
     (("hellgrau", "light grey", "lightgrey", "grau", "grey", "gray"), (0.35, 0.36, 0.37), 0.0, 0.50),
@@ -808,7 +813,12 @@ def _hand(obj, entry):
     hand = entry.get("hand")
     if not hand or obj.parent is None:
         return False
-    pts = _mesh_points(obj.parent)
+    # the nearest parent holding boards (a rigged middle member hangs on its own empty)
+    up = obj.parent
+    pts = _mesh_points(up)
+    while not pts and up.parent is not None:
+        up = up.parent
+        pts = _mesh_points(up)
     if not pts:
         return False
     centre = sum(pts, Vector()) / len(pts)
@@ -825,7 +835,7 @@ def _carcass(group):
     return p
 
 
-PARTS = ("stay", "half", "link")  # what a hardware entry can add beside the part that moves
+PARTS = ("stay", "half", "link", "lever1", "lever2")  # what a hardware entry can add beside the part that moves
 
 
 def _drop_extra(obj, part):
@@ -874,6 +884,10 @@ def swap_hardware(settings, base, scene, objects=None, tag=""):
             if not entry.get(part):
                 _drop_extra(obj, part)
         mirror = _hand(obj, entry)
+        if entry.get("linkage"):
+            obj["handoff_linkage"] = json.dumps(entry["linkage"])
+        elif "handoff_linkage" in obj:
+            del obj["handoff_linkage"]
         coll = load_model(scene, key + tag, entry, base, _local_box(obj), mirror)
         if obj.type == "EMPTY" and obj.instance_type == "COLLECTION":
             # Scene Instancing on: the placement already shows a collection; point it at ours
@@ -941,8 +955,15 @@ def swap_hardware(settings, base, scene, objects=None, tag=""):
 PULL_CC = 128.0  # Woodwork's pull: 128 mm between the screws
 
 
-ARM_NOSE = (7.5, 14.0)  # where a hinge's levers leave its arm, mm in the hinge's frame
-LEVER_MM = 40.0  # the levers as drawn; they stretch between the arm and the cup
+ARM_NOSE = (7.5, 14.0)  # where an old-style "link" part leaves the arm, mm in the hinge's frame
+LEVER_MM = 40.0  # an old-style "link" part as drawn; it stretches between the arm and the cup
+
+# A 110 degree concealed hinge is a four-bar linkage: two levers, each pinned to the arm (which
+# stays on the cabinet) at one end and to the cup (in the door) at the other. The pins, in mm in
+# the hinge's frame (x inboard, y back, z up; origin the cup's centre on the door's back face),
+# levers 1 and 2 pairing arm[0]-cup[0] and arm[1]-cup[1]. Measured off a common 110 degree
+# full-overlay hinge and rounded. A hardware entry can give its own as "linkage".
+HINGE_LINKAGE = {"arm": [[2.0, 4.2], [11.5, -4.1]], "cup": [[-13.4, -2.3], [-8.6, -6.9]]}
 
 
 def _crank(key):
@@ -1016,6 +1037,164 @@ def _box(name, x0, x1, y0, y1, z0, z1, finish, bevel=0.6):
     return bpy.data.objects.new(name, me)
 
 
+def _bar(name, a, b, width, z0, z1, finish):
+    """A flat lever, mm: from point a to point b (x, y), `width` across, z0..z1 thick, round ends
+    reaching past both pins."""
+    a, b = Vector((a[0], a[1], 0)), Vector((b[0], b[1], 0))
+    length = (b - a).length
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    r = width / 2 + 0.6
+    ring = [(-r * math.sin(t), -r * math.cos(t)) for t in [math.pi * k / 8 for k in range(-4, 5)]]
+    outline = [(x, y) for x, y in ring] + [(-x, length - y) for x, y in ring]
+    lo = [bm.verts.new((x, y, min(z0, z1))) for x, y in outline]
+    hi = [bm.verts.new((x, y, max(z0, z1))) for x, y in outline]
+    bm.faces.new(lo[::-1])
+    bm.faces.new(hi)
+    n = len(outline)
+    for k in range(n):
+        bm.faces.new((lo[k], lo[(k + 1) % n], hi[(k + 1) % n], hi[k]))
+    bm.normal_update()
+    bm.to_mesh(me)
+    bm.free()
+    turn = math.atan2(b.y - a.y, b.x - a.x) - math.pi / 2
+    me.transform(Matrix.Translation(a * 0.001) @ Matrix.Rotation(turn, 4, "Z") @ Matrix.Scale(0.001, 4))
+    me.materials.append(_finish_material(finish))
+    return bpy.data.objects.new(name, me)
+
+
+def _round_rect(x0, x1, y0, y1, r, steps=6):
+    """A rectangle's outline with corners rounded by r (mm), counter-clockwise."""
+    r = min(r, (x1 - x0) / 2, (y1 - y0) / 2)
+    if r <= 0:
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    pts = []
+    for cx, cy, start in ((x1 - r, y0 + r, -90), (x1 - r, y1 - r, 0), (x0 + r, y1 - r, 90), (x0 + r, y0 + r, 180)):
+        for k in range(steps + 1):
+            t = math.radians(start + 90 * k / steps)
+            pts.append((cx + r * math.cos(t), cy + r * math.sin(t)))
+    return pts
+
+
+def _prism(name, outline, a, b, finish, axis="Z", bevel=0.0):
+    """A flat part, mm: `outline` (counter-clockwise, in the plane across `axis`) from a to b along
+    `axis`. For axis "Z" the outline is (x, y); for "Y" it is (x, z); for "X" (y, z)."""
+    lo, hi = min(a, b), max(a, b)
+    place = {"Z": lambda u, v, w: (u, v, w), "Y": lambda u, v, w: (u, w, v), "X": lambda u, v, w: (w, u, v)}[axis]
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bot = [bm.verts.new(place(u, v, lo)) for u, v in outline]
+    top = [bm.verts.new(place(u, v, hi)) for u, v in outline]
+    bm.faces.new(bot)
+    bm.faces.new(top)
+    n = len(outline)
+    for k in range(n):
+        bm.faces.new((bot[k], bot[(k + 1) % n], top[(k + 1) % n], top[k]))
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    if bevel:
+        bmesh.ops.bevel(bm, geom=[e for e in bm.edges if len(e.link_faces) == 2 and e.calc_face_angle(0) > 0.6],
+                        offset=bevel, segments=2, affect="EDGES", clamp_overlap=True)
+    bm.to_mesh(me)
+    bm.free()
+    me.transform(Matrix.Scale(0.001, 4))
+    me.materials.append(_finish_material(finish))
+    for p in me.polygons:
+        p.use_smooth = False
+    return bpy.data.objects.new(name, me)
+
+
+def _lathe(name, profile, finish, at=(0, 0), segments=48):
+    """A turned part, mm: `profile` [(radius, y)] spun round an axis along Y at (x, z) = `at`."""
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    rings = []
+    for k in range(segments):
+        t = 2 * math.pi * k / segments
+        rings.append([bm.verts.new((at[0] + r * math.cos(t), y, at[1] + r * math.sin(t))) if r > 0 else None
+                      for r, y in profile])
+    axis_verts = {}
+    for j, (r, y) in enumerate(profile):
+        if r <= 0:
+            axis_verts[j] = bm.verts.new((at[0], y, at[1]))
+    for k in range(segments):
+        A, B = rings[k], rings[(k + 1) % segments]
+        for j in range(len(profile) - 1):
+            quad = [A[j] or axis_verts[j], B[j] or axis_verts[j], B[j + 1] or axis_verts[j + 1], A[j + 1] or axis_verts[j + 1]]
+            uniq = []
+            for v in quad:
+                if v not in uniq:
+                    uniq.append(v)
+            if len(uniq) >= 3:
+                bm.faces.new(uniq)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(me)
+    bm.free()
+    me.transform(Matrix.Scale(0.001, 4))
+    me.materials.append(_finish_material(finish))
+    for p in me.polygons:
+        p.use_smooth = True
+    me.set_sharp_from_angle(angle=math.radians(40)) if hasattr(me, "set_sharp_from_angle") else None
+    return bpy.data.objects.new(name, me)
+
+
+def _hex_screw(name, base, finish, at=(0, 0), r=4.2, h=2.4, socket=1.45, axis="Y", sign=1.0, drive="hex"):
+    """A pan-head screw with a hex socket (drive "cross": a Phillips recess instead), mm: its head sits on `base` along `axis` (rising toward
+    `sign`), its centre at `at` (the other two coordinates, in order, as _lathe has them)."""
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    seg = 24 if drive == "hex" else 64
+    # (radius, height above the base, on the recess outline?)
+    prof = [(0, 0, False), (r, 0, False), (r, h * 0.45, False), (r * 0.88, h * 0.8, False),
+            (r * 0.62, h, False), (socket, h, True), (socket, h * 0.4, True), (0, h * 0.4, False)]
+    if drive == "cross":  # the recess narrows to a point
+        prof[-2:] = [(socket, h * 0.55, True), (0, h * 0.15, False)]
+    def pt(rad, t, hexed):
+        if hexed and drive == "cross":  # a plus: arms `rad` long, a quarter as wide either side
+            a = rad * 0.24
+            c, s_ = abs(math.cos(t)) or 1e-9, abs(math.sin(t)) or 1e-9
+            rad = max(min(rad / c, a / s_), min(a / c, rad / s_))
+        elif hexed:  # the point at angle t on a hexagon with corners `rad` out
+            rad = rad * math.cos(math.pi / 6) / math.cos(((t + math.pi / 6) % (math.pi / 3)) - math.pi / 6)
+        return (at[0] + rad * math.cos(t), at[1] + rad * math.sin(t))
+    rings, centre = [], {}
+    for k in range(seg):
+        t = 2 * math.pi * k / seg
+        ring = []
+        for j, (rad, y, hexed) in enumerate(prof):
+            if rad <= 0:
+                ring.append(None)
+                continue
+            u, w = pt(rad, t, hexed)
+            ring.append(bm.verts.new((u, base + sign * y, w)))
+        rings.append(ring)
+    for j, (rad, y, _) in enumerate(prof):
+        if rad <= 0:
+            centre[j] = bm.verts.new((at[0], base + sign * y, at[1]))
+    for k in range(seg):
+        A, B = rings[k], rings[(k + 1) % seg]
+        for j in range(len(prof) - 1):
+            quad = [A[j] or centre[j], B[j] or centre[j], B[j + 1] or centre[j + 1], A[j + 1] or centre[j + 1]]
+            uniq = []
+            for v in quad:
+                if v not in uniq:
+                    uniq.append(v)
+            if len(uniq) >= 3:
+                bm.faces.new(uniq)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    if axis != "Y":  # built along Y: turn it onto X or Z
+        turn = {"X": Matrix(((0, 1, 0), (1, 0, 0), (0, 0, 1))), "Z": Matrix(((1, 0, 0), (0, 0, 1), (0, 1, 0)))}[axis]
+        bmesh.ops.transform(bm, matrix=turn.to_4x4(), verts=bm.verts)
+        bmesh.ops.reverse_faces(bm, faces=bm.faces[:])
+    bm.to_mesh(me)
+    bm.free()
+    me.transform(Matrix.Scale(0.001, 4))
+    me.materials.append(_finish_material(finish))
+    for poly in me.polygons:
+        poly.use_smooth = True
+    me.set_sharp_from_angle(angle=math.radians(40)) if hasattr(me, "set_sharp_from_angle") else None
+    return bpy.data.objects.new(name, me)
+
+
 def _cylinder(name, r, a, b, axis, finish, at=(0, 0), segments=32, smooth=True):
     """A cylinder of radius `r` mm from `a` to `b` mm along `axis` ("X", "Y" or "Z"), its axis at
     `at` (the other two coordinates, in order)."""
@@ -1033,6 +1212,86 @@ def _cylinder(name, r, a, b, axis, finish, at=(0, 0), segments=32, smooth=True):
     me.materials.append(_finish_material(finish))
     for p in me.polygons:
         p.use_smooth = smooth and abs(p.normal.dot(turn.to_3x3() @ Vector((0, 0, 1)))) < 0.5
+    return bpy.data.objects.new(name, me)
+
+
+def _mirror_z(half):
+    """A closed outline (x, z) from its upper half, listed from z = 0 on the right round to z = 0
+    on the left: the lower half mirrored on."""
+    return half + [(x, -z) for x, z in reversed(half) if z != 0]
+
+
+def _slide_member(member, L):
+    """One member of a 45 mm ball-bearing side-mount slide, mm (see build_builtin), drawn for
+    the left side of a drawer (the right gets the mirror image): roll-formed steel channels, the
+    outer one ribbed, rolled edges (no balls drawn), a black release lever on the drawer member."""
+    zinc, steel, black = "bright zinc", "stainless steel", "black plastic"
+    parts = []
+    if member == "cabinet":  # 6 mm, 45 high, its web on the carcass side, edges rolled inward
+        t = 1.1
+        outline = _mirror_z([(-3 + t, 0), (-3 + t, 5.0), (-2.2 + t, 6.0), (-2.2 + t, 9.0), (-3 + t, 10.0),
+                             (-3 + t, 22.5 - t), (1.9, 22.5 - t), (1.9, 18.6), (3.0, 18.2), (3.0, 21.8),
+                             (2.4, 22.5), (-3, 22.5), (-3, 0)][::-1])
+        parts.append(_prism("outer member", outline, 0, L, zinc, axis="Y", bevel=0.25))
+        # screwed to the side through the web (Phillips), spare holes above and below
+        for k, y in enumerate((14, L * 0.5, L - 24)):
+            parts.append(_hex_screw(f"outer screw {k}", -3 + t, zinc, at=(y, 0), r=3.6, h=1.8, socket=2.2,
+                                    axis="X", drive="cross"))
+            for zz in (-14.5, 14.5):
+                parts.append(_cylinder(f"outer hole {k}{'ab'[zz > 0]}", 1.8, -3 + t - 0.02, -3 + t + 0.06, "X",
+                                       "black plastic", at=(y + 10, zz), segments=20))
+        return parts
+    if member == "middle":  # 3 mm, 40 high, rides between the outer's lips on two rows of balls
+        t = 1.0
+        outline = _mirror_z([(1.5 - t, 0), (1.5 - t, 4.0), (-0.3, 5.0), (-0.3, 8.0), (1.5 - t, 9.0),
+                             (1.5 - t, 20 - t), (-1.0, 20 - t), (-1.5, 19.2), (-1.5, 17.5),
+                             (-0.8, 17.5), (-0.8, 20), (1.5, 20), (1.5, 0)][::-1])
+        parts.append(_prism("middle member", outline, 0, L, zinc, axis="Y", bevel=0.2))
+        # a formed end piece across its front end, punched with a slot and two holes
+        parts.append(_box("middle end", -1.2, 1.5 - t, 0, 7, -15.5, 15.5, zinc, 0.4))
+        parts.append(_prism("middle slot", _round_rect(14, 26, -1.6, 1.6, 1.6), 1.5 - t - 0.06, 1.5 - t + 0.02,
+                            "black plastic", axis="X"))
+        for k, zz in enumerate((-11, 11)):
+            parts.append(_cylinder(f"middle hole {k}", 1.6, 1.5 - t - 0.06, 1.5 - t + 0.02, "X", "black plastic",
+                                   at=(20, zz), segments=18))
+        return parts
+    # the drawer member: 4 mm, 35 high, its web against the box side, edges rolled toward the
+    # cabinet, a tab bent over at its front end, the release lever part way back
+    t = 1.0
+    outline = _mirror_z([(2 - t, 0), (2 - t, 17.5 - t), (-1.2, 17.5 - t), (-1.2, 14.6), (-2.0, 14.2),
+                         (-2.0, 16.9), (-1.4, 17.5), (2, 17.5), (2, 0)][::-1])
+    parts.append(_prism("inner member", outline, 0, L, zinc, axis="Y", bevel=0.2))
+    parts.append(_box("front tab", -2.0, 2.0, 0, t, -16.5, 16.5, zinc, 0.3))
+    face = 2 - t  # the web's face toward the cabinet
+    # screwed to the box side (Phillips) with a round and a slotted hole beside each screw
+    for k, y in enumerate((22, L * 0.2)):
+        parts.append(_hex_screw(f"inner screw {k}", face, zinc, at=(y, 0), r=3.4, h=1.7, socket=2.1,
+                                axis="X", sign=-1.0, drive="cross"))
+        parts.append(_cylinder(f"inner hole {k}", 1.5, face - 0.06, face + 0.02, "X", "black plastic",
+                               at=(y - 11, 0), segments=18))
+        parts.append(_prism(f"inner slot {k}", _round_rect(y + 8, y + 15, -1.5, 1.5, 1.5), face - 0.06, face + 0.02,
+                            "black plastic", axis="X"))
+    # the release lever: a slim black strip along the web, its tab at the front end of the middle
+    # member when the drawer is out
+    a, b = L * 0.30, L * 0.47
+    parts.append(_prism("release lever", _round_rect(a, b, -2.2, 2.2, 1.5), face - 1.2, face - 0.02, black,
+                        axis="X", bevel=0.3))
+    parts.append(_prism("lever tab", [(b - 2, -7.5), (b + 3, -7.5), (b + 4.5, -5), (b + 4.5, 5), (b + 3, 7.5),
+                                      (b - 2, 7.5), (b - 2, 3), (b + 1, 2.2), (b + 1, -2.2), (b - 2, -3)],
+                        face - 2.6, face - 0.02, black, axis="X", bevel=0.3))
+    return parts
+
+
+def _ball(name, centre, r, finish):
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    bmesh.ops.create_uvsphere(bm, u_segments=12, v_segments=8, radius=r * 0.001)
+    bmesh.ops.translate(bm, verts=bm.verts, vec=Vector(centre) * 0.001)
+    bm.to_mesh(me)
+    bm.free()
+    me.materials.append(_finish_material(finish))
+    for p in me.polygons:
+        p.use_smooth = True
     return bpy.data.objects.new(name, me)
 
 
@@ -1060,30 +1319,59 @@ def build_builtin(what, length=0.45, cc=PULL_CC, crank=0.0):
         return [_box("cabinet profile", -5, 5, 0, L - 5, -13, 0, "zinc", 0.4)]
     nickel, zinc, black, steel = "nickel", "zinc", "black plastic", "stainless steel"
     if what == "hinge cup":  # turns with the door: -Y out through the door, +X inboard
-        return [_cylinder("cup", 17.5, -11.5, 0, "Y", nickel),
-                _cylinder("cup rim", 19.5, 0, 1.4, "Y", nickel),
-                _box("cup wings", -6, 4, 0, 1.6, -26, 26, nickel, 0.5),
-                _cylinder("cup mouth", 13.5, 1.5, 1.8, "Y", black),
-                _cylinder("cup pin", 2.2, -10, 10, "Z", nickel, at=(0, 2))]
+        # a pressed cup with its rim, the screw wings either side, the two lever pins inside
+        cup = _lathe("cup", [(0, -11.5), (16.4, -11.5), (17.5, -10.4), (17.5, 0), (19.6, 0), (20.2, 0.6),
+                             (19.6, 1.2), (16.2, 1.2), (16.2, -10.2), (0, -10.2)], nickel)
+        wings = _prism("cup wings", _round_rect(-6.5, 6.5, -26.5, 26.5, 6.5), 0, 1.2, nickel, axis="Y", bevel=0.3)
+        screws = [_hex_screw(f"cup screw {k}", 1.2, zinc, at=(0, k * 20.5), r=4.0, h=2.2, socket=2.4, drive="cross") for k in (-1, 1)]
+        pins = [_cylinder(f"cup pin {i + 1}", 1.3, -8.6, 8.6, "Z", nickel, at=tuple(c), segments=16)
+                for i, c in enumerate(HINGE_LINKAGE["cup"])]
+        return [cup, wings] + screws + pins
     if what == "hinge arm":  # stays on the plate, stepped toward the side by its crank
-        return [_box("arm", 2 - crank, 13 - crank, ARM_NOSE[1] - 4, 54, -8.5, 8.5, nickel, 1.2),
-                _box("arm cap", 5 - crank, 14.5 - crank, 26, 50, -7.5, 7.5, "brushed nickel", 1.5)]
-    if what == "hinge levers":  # +Y from the arm's nose to the cup
+        # a channel: two cheeks carrying the lever pins at the front, a web along the top with a
+        # snap-on cover, the back end stepped down onto the plate by the crank
+        (ax, ay), (bx, by) = HINGE_LINKAGE["arm"]
+        c = crank
+        cheek = [(3 - c, 57), (14 - c, 57), (14 - c, 22), (14, 13), (max(ax, bx) + 3, by - 1.5),
+                 (max(ax, bx) + 1, by - 3.4), (bx - 3, by - 3.4), (ax - 3.2, ay - 0.5), (ax - 2.6, ay + 3),
+                 (ax + 1, ay + 6.5), (3 - c, 24)]
+        parts = [_prism(f"arm cheek {k}", cheek, k * 4.4, k * 5.9, nickel, bevel=0.25) for k in (-1, 1)]
+        parts.append(_prism("arm web", [(12.6 - c, 22), (14 - c, 22), (14 - c, 57), (12.6 - c, 57)], -5.9, 5.9, nickel, bevel=0.3))
+        parts.append(_prism("arm nose", [(12.6, 13), (14, 13), (14 - c, 22.5), (12.6 - c, 22.5)], -5.9, 5.9, nickel, bevel=0.3))
+        cap = _prism("arm cap", _round_rect(14 - c, 16.2 - c, 16, 55.5, 1.0), -7.6, 7.6, "brushed nickel", bevel=0.8)
+        parts.append(cap)
+        # a screw through the cap at its back end (the plate fixing screw on the real thing)
+        parts.append(_hex_screw("arm screw", 16.2 - c, zinc, at=(47.5, 0), r=3.8, h=2.2, socket=2.0, axis="X"))
+        parts += [_cylinder(f"arm pin {i + 1}", 1.3, -6.6, 6.6, "Z", nickel, at=tuple(p), segments=16)
+                  for i, p in enumerate(HINGE_LINKAGE["arm"])]
+        parts += [_cylinder(f"arm pin head {i + 1}{'ab'[j]}", 2.0, z0, z1, "Z", nickel, at=tuple(p), segments=20)
+                  for i, p in enumerate(HINGE_LINKAGE["arm"]) for j, (z0, z1) in enumerate(((-8.2, -7.9), (7.9, 8.2)))]
+        return parts
+    if what in ("hinge lever 1", "hinge lever 2"):  # from its arm pin to its cup pin, hinge shut
+        i = int(what[-1]) - 1
+        a, b = HINGE_LINKAGE["arm"][i], HINGE_LINKAGE["cup"][i]
+        if i == 0:  # the inner lever: one plate between the arm's cheeks
+            plates = [_bar("inner lever", a, b, 3.4, -3.8, 3.8, nickel)]
+        else:  # the outer lever: a plate either side of the cheeks
+            plates = [_bar(f"outer lever {k}", a, b, 3.4, k * 6.3, k * 7.8, nickel) for k in (-1, 1)]
+        return plates
+    if what == "hinge levers":  # an old-style "link": +Y from the arm's nose to the cup
         return [_box("outer lever", 1.6, 3.4, 0, LEVER_MM, -7.5, 7.5, nickel, 0.5),
                 _box("inner lever", -3.4, -1.6, 0, LEVER_MM, -5, 5, nickel, 0.5)]
     if what == "plate":  # +Y off the side panel, X along the depth, Z up
-        return [_box("plate body", -17, 17, 0, 8.5, -9, 9, zinc, 1.0),
-                _box("plate wings", -6, 6, 0, 2, -24, 24, zinc, 0.8)]
-    if what == "runner cabinet":  # along +Y from the front end, X across, Z up
-        return [_box("web", -3, -2, 0, L, -22.5, 22.5, zinc, 0.3)] + \
-               [_box(f"lip {s}", -3, 3, 0, L, s * 22.5 - 0.6, s * 22.5 + 0.6, zinc, 0.3) for s in (-1, 1)]
-    if what == "runner middle":
-        return [_box("web", -0.6, 0.6, 0, L, -20, 20, zinc, 0.3)] + \
-               [_box(f"track {s}", -1.5, 1.5, 0, L, s * 19 - 1.2, s * 19 + 1.2, zinc, 0.4) for s in (-1, 1)]
-    if what == "runner drawer":
-        return [_box("web", 1, 2, 0, L, -17.5, 17.5, zinc, 0.3),
-                _box("front bracket", -2, 2, 0, 22, -17.5, 17.5, zinc, 0.6)] + \
-               [_box(f"lip {s}", -2, 2, 0, L, s * 17.5 - 0.6, s * 17.5 + 0.6, zinc, 0.3) for s in (-1, 1)]
+        # a cross-shaped base screwed to the side, a boss the arm clips over, an adjusting cam
+        t = 3.2  # pressed steel tabs, not a flat escutcheon
+        base = _prism("plate base", _round_rect(-17, 17, -6.5, 6.5, 3), 0, t, zinc, axis="Y", bevel=0.6)
+        wings = _prism("plate wings", _round_rect(-6.5, 6.5, -24.5, 24.5, 6.5), 0, t, zinc, axis="Y", bevel=0.6)
+        boss = _prism("plate boss", _round_rect(-16, 16, -4.0, 4.0, 1.2), t, 8.5, zinc, axis="Y", bevel=0.5)
+        screws = [_hex_screw(f"plate screw {k}", t, zinc, at=(0, k * 19.5), r=4.2, h=2.4, socket=2.5, drive="cross") for k in (-1, 1)]
+        cam = _cylinder("plate cam", 2.6, 8.5, 9.1, "Y", zinc, at=(-9, 0), segments=24)
+        return [base, wings, boss, cam] + screws
+    if what in ("runner cabinet", "runner middle", "runner drawer"):
+        # a ball-bearing side-mount slide, member by member, each in Woodwork's frame for it: centred
+        # on X across its thickness (-X toward the cabinet side), along +Y from its front end, Z up
+        # about its middle
+        return _slide_member(what.split()[1], L)
     if what == "under drawer":  # Woodwork's undermount: a bar centred on X, z -1..13, in the drawer
         return [_box("drawer member", -6, 6, 0, L - 10, 1, 12.5, zinc, 0.4),
                 _box("locking device", -30, -6, 8, 60, 6, 12.5, "grey plastic", 1.5)]
@@ -1461,7 +1749,7 @@ KINDS = [
 KIND_LABEL = {k: label for k, label, _ in KINDS}
 
 _HINGE = {"builtin": "hinge cup", "fit": "origin", "stay": {"builtin": "hinge arm"},
-          "link": {"builtin": "hinge levers"}}
+          "lever1": {"builtin": "hinge lever 1"}, "lever2": {"builtin": "hinge lever 2"}}
 _ONYX = {**_HINGE, "finish": {"*": "onyx"}}
 _LBX = lambda colour: {"legrabox": {"builtin": "legrabox side:" + colour, "fit": "origin"}}
 BUILTIN_CHOICES = {
@@ -1471,10 +1759,10 @@ BUILTIN_CHOICES = {
               "Simple hinge, onyx black": {"HW hinge": _ONYX, "HW hinge crank *": _ONYX}},
     "plate": {"Simple plate": {"HW hinge plate": {"builtin": "plate", "fit": "origin"}},
               "Simple plate, onyx black": {"HW hinge plate": {"builtin": "plate", "fit": "origin", "finish": {"*": "onyx"}}}},
-    "runner": {"Simple ball-bearing runner": {
-        "HW slide cabinet *": {"builtin": "runner cabinet", "fit": "origin"},
-        "HW slide middle *": {"builtin": "runner middle", "fit": "origin"},
-        "HW slide drawer *": {"builtin": "runner drawer", "fit": "origin"}}},
+    "runner": {"Ball-bearing slide": {
+        "HW slide cabinet *": {"builtin": "runner cabinet", "fit": "origin", "hand": "-x"},
+        "HW slide middle *": {"builtin": "runner middle", "fit": "origin", "hand": "-x"},
+        "HW slide drawer *": {"builtin": "runner drawer", "fit": "origin", "hand": "-x"}}},
     "under": {"Simple undermount runner": {"HW slide under *": {
         "builtin": "under drawer", "fit": "origin", "hand": "+x",
         "stay": {"builtin": "under cabinet"}, "half": {"builtin": "under carriage"}}}},
@@ -1536,7 +1824,7 @@ def _rel_entry(entry, base):
     """The other way: paths inside the hardware folder saved relative to it, so a shop folder
     can move or sit on a network drive."""
     e = json.loads(json.dumps(entry))
-    for part in [e] + [e[k] for k in ("stay", "half") if isinstance(e.get(k), dict)] + list(e.get("also", [])):
+    for part in [e] + [e[k] for k in PARTS if isinstance(e.get(k), dict)] + list(e.get("also", [])):
         f = part.get("file")
         if f and os.path.isabs(f):
             try:
@@ -1551,7 +1839,7 @@ def _rel_entry(entry, base):
 def _abs_entry(entry, base):
     """A hardware entry with its file paths made absolute (for saving as a choice)."""
     e = json.loads(json.dumps(entry))
-    for part in [e] + [e[k] for k in ("stay", "half") if isinstance(e.get(k), dict)] + list(e.get("also", [])):
+    for part in [e] + [e[k] for k in PARTS if isinstance(e.get(k), dict)] + list(e.get("also", [])):
         if part.get("file"):
             part["file"] = os.path.normpath(os.path.join(base, bpy.path.abspath(part["file"])))
     return e
@@ -1629,7 +1917,8 @@ def picked_table(scene, overrides=None):
             chosen = {k: e for k, e in looks.items() if kind_of(k) == kind}
             chosen = {k: (_abs_entry(e, base) if base else e) for k, e in chosen.items()}
         elif value.startswith("builtin:"):
-            chosen = BUILTIN_CHOICES[kind].get(value[8:], {})
+            # (a name from an older version, "Simple ball-bearing runner": the first built-in now)
+            chosen = BUILTIN_CHOICES[kind].get(value[8:]) or next(iter(BUILTIN_CHOICES[kind].values()))
         elif value.startswith("lib:"):
             folder = os.path.dirname(library_path())
             chosen = {k: _abs_entry(e, folder) for k, e in lib.get(kind, {}).get(value[4:], {}).get("map", {}).items()}
@@ -1884,10 +2173,14 @@ def apply_glass(settings, scene, objects=None):
 # its front, box and the moving runner parts. The hinge cups and runners carry their own frames:
 # a cup's -Y and a runner's -Y point out of the cabinet. So the add-on finds, without guessing:
 # which way is out, the hinge side (the door edge nearest the cups), the hinge axis (through the
-# cups) and the runner length. It guesses: the pivot (the door's front face at the hinge edge),
-# the opening angle and how far a drawer runs out. One control, "Handoff fronts" > open (0 to
-# 1), drives them all; it is keyed closed-open-closed over 120 frames. Optional "fronts" in
-# looks.json: {"door_angle_deg": 100, "drawer_open": 0.9, "frames": [1, 40, 80, 120]}.
+# cups) and the runner length. A door then moves the way a concealed hinge moves it: the hinge's
+# two levers make a four-bar linkage (HINGE_LINKAGE, or a hardware entry's "linkage"), so the
+# door swings out and forward as it turns instead of turning on one pin, and the levers (parts
+# "lever1" and "lever2" of a hinge entry) turn on their arm pins. A door stops short of the next
+# front, the space that front opens into, a filler or a wall. It guesses the opening angle and
+# how far a drawer runs out. One control, "Handoff fronts" > open (0 to 1), drives them all; it
+# is keyed closed-open-closed over 120 frames. Optional "fronts" in looks.json:
+# {"door_angle_deg": 100, "drawer_open": 0.9, "frames": [1, 40, 80, 120]}.
 
 CONTROL = "Handoff fronts"
 
@@ -1915,6 +2208,88 @@ def _control(scene, frames):
 # A rollout behind doors waits for them: its doors are fully open at this much of the way, and it
 # runs out over what's left.
 DOORS_FIRST = 0.6
+REACH = 0.5  # how far in front of itself another front may stand when open (m)
+
+
+def _hull_box(frame_inv, pts):
+    """(x0, x1, y0, y1, z0, z1) of `pts` in a hinge frame."""
+    q = [frame_inv @ p for p in pts]
+    return tuple(f(v[i] for v in q) for i in range(3) for f in (min, max))
+
+
+def _clear_swing(frame, pts, thick, link, angle, others, still=()):
+    """How far a door can swing on its hinge path (radians, at most `angle`) before it meets
+    another front, the space in front of one where it opens (REACH out along its `out`), or
+    anything else in the room (`still`: point lists of fillers, walls, panels). `others`:
+    [(points, out)]. A front behind the door (a rollout) counts only where it runs out past the
+    door's face; anything else in the way from the start (a blind corner's) is left out."""
+    inv = frame.inverted()
+    x0, x1, _, _, z0, z1 = _hull_box(inv, pts)
+    width = x1 - x0
+    door = [Vector((x0, -thick)), Vector((x1, -thick)), Vector((x1, 0.0)), Vector((x0, 0.0))]
+
+    def hits(poly, box):
+        bx = [Vector((box[0], box[2])), Vector((box[1], box[2])), Vector((box[1], box[3])), Vector((box[0], box[3]))]
+        for shape in (poly, bx):
+            for i in range(4):
+                e = shape[i] - shape[i - 1]
+                axis = Vector((-e.y, e.x))
+                a = [axis.dot(v) for v in poly]
+                c = [axis.dot(v) for v in bx]
+                if max(a) < min(c) or max(c) < min(a):
+                    return False
+        return True
+
+    def near(b):  # inside the circle the door can sweep, and level with it
+        return (min(z1, b[5]) - max(z0, b[4]) > 0.02 and b[2] < 0.0 and b[0] < x1 + 0.05
+                and b[1] > x0 - width - 0.05 and b[2] < 0.0 and b[3] > -width - 0.05)
+
+    shrink = 0.0005
+    boxes = []
+    for hp, ho in others:
+        if not hp:
+            continue
+        b = _hull_box(inv, hp)
+        n = (inv.to_3x3() @ ho).to_2d()
+        if min(z1, b[5]) - max(z0, b[4]) < 0.02 or n.length < 0.5:
+            continue
+        n.normalize()
+        lo = [Vector((b[0], b[2])), Vector((b[1], b[2])), Vector((b[1], b[3])), Vector((b[0], b[3]))]
+        xs = [v.x for v in lo] + [v.x + n.x * REACH for v in lo]
+        ys = [v.y for v in lo] + [v.y + n.y * REACH for v in lo]
+        box = (min(xs) + shrink, max(xs) - shrink, min(ys) + shrink, max(ys) - shrink)
+        if hits(door, box):
+            if n.y < -0.9 and b[2] > -thick:  # behind the door, running out through it
+                box = (box[0], box[1], box[2], min(box[3], -thick - 0.003))
+                if box[3] <= box[2]:
+                    continue
+            else:
+                continue
+        boxes.append(box)
+    for hp in still:
+        b = _hull_box(inv, hp)
+        if not near(b):
+            continue
+        box = (b[0] + shrink, b[1] - shrink, b[2] + shrink, b[3] - shrink)
+        if box[0] < box[1] and box[2] < box[3] and not hits(door, box):
+            boxes.append(box)
+
+    path = hinge_path(link, angle)
+    if path is None:
+        return angle, False
+    clear = []
+    for u, tx, ty in zip(path[0], path[1], path[2]):
+        r = Matrix.Rotation(-angle * u, 2)
+        moved = [r @ v + Vector((tx, ty)) for v in door]
+        if any(hits(moved, b) for b in boxes):
+            if u < 0.06:  # in the way from the first move: not a neighbour this can help
+                boxes = [b for b in boxes if not hits(moved, b)]
+                continue
+            if len(clear) < 2 or angle * clear[-2] < math.radians(30.0):
+                return angle, True  # hardly opens: let it open, and say what it meets
+            return angle * clear[-2], False  # a step short of touching
+        clear.append(u)
+    return angle, False
 
 
 def _drive(obj, path, index, ctrl, factor, when="together"):
@@ -1930,6 +2305,135 @@ def _drive(obj, path, index, ctrl, factor, when="together"):
     way = {"first": f"min(1, open / {DOORS_FIRST})",
            "last": f"max(0, open - {DOORS_FIRST}) / {1 - DOORS_FIRST:.1f}"}.get(when, "open")
     d.expression = f"{way} * {factor:.6f}"
+
+
+def _phase(fixed, ctrl, when="together"):
+    """A door's own 0..1 opening, kept on its axis empty ("handoff_u") so its hinge's channels
+    all follow one number: a door ahead of a rollout opens first."""
+    if "handoff_u" not in fixed:
+        fixed["handoff_u"] = 0.0
+    _drive(fixed, '["handoff_u"]', -1, ctrl, 1.0, when)
+    fixed["handoff_when"] = when
+
+
+def _drive_poly(obj, path, index, source, coeffs):
+    """obj.path[index] = c1 u + c2 u^2 + ... with u the `source` empty's "handoff_u"."""
+    obj.driver_remove(path, index)
+    d = obj.driver_add(path, index).driver
+    d.type = "SCRIPTED"
+    v = d.variables.new()
+    v.name = "u"
+    v.type = "SINGLE_PROP"
+    v.targets[0].id = source
+    v.targets[0].data_path = '["handoff_u"]'
+    expr = f"{coeffs[-1]:.6g}"
+    for c in reversed(coeffs[:-1]):
+        expr = f"{c:.6g}+u*({expr})"
+    d.expression = f"u*({expr})"
+
+
+def hinge_path(linkage, angle, steps=48):
+    """Where a four-bar hinge puts the door as it turns through `angle` (radians): for u = 0..1,
+    the door's offset (x, y in metres, hinge frame) and each lever's turn about its arm pin, the
+    door turned by -angle * u about the frame's Z. Stops where the levers can't follow (then
+    reach < 1). Returns (us, xs, ys, turns_1, turns_2, reach)."""
+    A = [Vector(p) * 0.001 for p in linkage["arm"]]
+    B = [Vector(p) * 0.001 for p in linkage["cup"]]
+    L = [(b - a).length for a, b in zip(A, B)]
+    t = Vector((0.0, 0.0))
+    rows = []
+    for k in range(steps + 1):
+        u = k / steps
+        r = Matrix.Rotation(-angle * u, 2)
+        for _ in range(40):  # Newton: both cup pins on their levers' circles
+            P = [r @ b + t for b in B]
+            F = [(P[i] - A[i]).length - L[i] for i in range(2)]
+            J = Matrix([(P[i] - A[i]).normalized() for i in range(2)])
+            if abs(J.determinant()) < 1e-9:
+                break
+            dt = J.inverted() @ Vector((-F[0], -F[1]))
+            t += dt
+            if dt.length < 1e-12:
+                break
+        P = [r @ b + t for b in B]
+        if max(abs((P[i] - A[i]).length - L[i]) for i in range(2)) > 1e-7:
+            break
+        rows.append((u, t.x, t.y, *[math.atan2(*(P[i] - A[i]).yx) for i in range(2)]))
+    if not rows:
+        return None
+    # lever turns from shut, unwrapped
+    turns = []
+    for i in (3, 4):
+        last, col = rows[0][i], []
+        acc = 0.0
+        for row in rows:
+            step = (row[i] - last + math.pi) % (2 * math.pi) - math.pi
+            acc += step
+            last = row[i]
+            col.append(acc)
+        turns.append(col)
+    return ([r[0] for r in rows], [r[1] for r in rows], [r[2] for r in rows], turns[0], turns[1], rows[-1][0])
+
+
+def _fit(us, ys, degree=6):
+    """Least-squares c1..cn of y = c1 u + ... + cn u^n (y(0) = 0)."""
+    import numpy as np
+    U = np.array(us)
+    V = np.stack([U ** k for k in range(1, degree + 1)], axis=1)
+    return [float(c) for c in np.linalg.lstsq(V, np.array(ys), rcond=None)[0]]
+
+
+def _linkage(cup):
+    raw = cup.get("handoff_linkage")
+    if raw:
+        try:
+            link = json.loads(raw)
+            if len(link["arm"]) == 2 and len(link["cup"]) == 2:
+                return link
+        except (ValueError, KeyError, TypeError):
+            pass
+    return HINGE_LINKAGE
+
+
+def _slab(g, out):
+    """(back, front) of a door along `out`: from its flat boards (handles and a corner door's
+    return leaf left out), else from everything in it."""
+    spans = []
+    for o in g.children_recursive:
+        if o.type != "MESH" or stand_in(o) is not None or o.get("handoff_rig"):
+            continue
+        pts = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        d = [p.dot(out) for p in pts]
+        size = sorted((max(p[i] for p in pts) - min(p[i] for p in pts)) for i in range(3))
+        if max(d) - min(d) < 0.05 and size[1] * size[2] > 0.005:
+            spans.append((min(d), max(d)))
+    if not spans:
+        pts = _mesh_points(g)
+        spans = [(min(p.dot(out) for p in pts), max(p.dot(out) for p in pts))]
+    return min(a for a, _ in spans), max(b for _, b in spans)
+
+
+def _rig_levers(scene, g, ctrl):
+    """Each hinge's levers (parts "lever1", "lever2") turn about their arm pins."""
+    fixed = g.parent.parent if g.parent and g.parent.get("handoff_rig") else None
+    if fixed is None or "handoff_path" not in fixed:
+        return
+    path = json.loads(fixed["handoff_path"])
+    for cup in [k for k in g.children if _kind(k, "hinge") and "plate" not in stand_in(k).lower()]:
+        link = _linkage(cup)
+        frame = fixed.matrix_world.copy()
+        frame.translation = fixed.matrix_world @ Vector((0, 0, (fixed.matrix_world.inverted() @ cup.matrix_world.translation).z))
+        for i in (0, 1):
+            extra = bpy.data.objects.get(f"{cup.name} lever{i + 1}")
+            if extra is None or extra.get("handoff_rigged"):
+                continue
+            at = frame @ (Vector((*link["arm"][i], 0)) * 0.001)
+            pivot = frame.copy()
+            pivot.translation = at
+            f2, m2 = _hinge_pair(scene, _base_name(extra.name), extra.parent, pivot)
+            _reparent(extra, m2)
+            _drive_poly(m2, "rotation_euler", 2, fixed, path["turns"][i])
+            extra["handoff_rigged"] = True
 
 
 def _behind(inner, door, out):
@@ -2007,7 +2511,20 @@ def _runner_length(runner, cfg):
 
 
 def _rig_halves(scene, g, out, travel, ctrl, when="together"):
-    """A runner's carriage (a "half" part) runs out half as far as its drawer."""
+    """A runner's carriage (a "half" part) runs out half as far as its drawer, and so does a
+    3-section slide's middle member (Woodwork puts it in the drawer, moving all the way)."""
+    for mid in [k for k in g.children_recursive if _kind(k, "slide_middle")]:
+        if mid.get("handoff_rigged"):
+            _drive(mid.parent, "location", 1, ctrl, travel / 2, when)
+            continue
+        f3, m3 = _hinge_pair(scene, _base_name(mid.name) + " half", _carcass(g),
+                             _frame(mid.matrix_world.translation, out, Vector((0, 0, 1))))
+        twin = bpy.data.objects.get(mid.name + " model")
+        _reparent(mid, m3)
+        if twin is not None and twin.parent is not m3:
+            _reparent(twin, m3)
+        _drive(m3, "location", 1, ctrl, travel / 2, when)
+        mid["handoff_rigged"] = True
     for extra in [o for o in scene.objects if o.get("handoff_front") == g.name and o.get("handoff_part") == "half"]:
         if extra.get("handoff_rigged"):
             _drive(extra.parent, "location", 1, ctrl, travel / 2, when)
@@ -2031,7 +2548,7 @@ def _take_leaves(g):
 
 
 def rig_fronts(settings, scene, objects=None):
-    ready_source(scene)
+    scene, _ = job_scene(scene)
     cfg = settings.get("fronts", {})
     angle = math.radians(float(cfg.get("door_angle_deg", 100)))
     share = float(cfg.get("drawer_open", 0.9))
@@ -2040,8 +2557,20 @@ def rig_fronts(settings, scene, objects=None):
               and not o.get("handoff_rig") and stand_in(o) is None]
     doors, drawers, notes = [], [], []
     shut_doors, shut_drawers = [], []  # what stands where while everything is shut
+    fronts = []  # (group, points, out) of every door and drawer, shut
+    for g in groups:
+        marks = [k for k in g.children if (_kind(k, "hinge") and "plate" not in stand_in(k).lower())
+                 or _kind(k, "slide") or _kind(k, "runner")]
+        if marks:
+            fronts.append((g, _mesh_points(g), -(marks[0].matrix_world.to_3x3() @ Vector((0, 1, 0))).normalized()))
+    # everything else that stands still and could be in a door's way: fillers, walls, panels
+    moving = {o for g, _, _ in fronts for o in g.children_recursive}
+    still = [[o.matrix_world @ Vector(c) for c in o.bound_box] for o in scene.objects
+             if o.type == "MESH" and o not in moving and stand_in(o) is None and not o.get("handoff_rig")
+             and o.visible_get() and o.dimensions.length > 0.02]
     for g in groups:
         if g.get("handoff_rigged"):
+            _rig_levers(scene, g, ctrl)
             if "handoff_travel" in g:
                 # hardware picked again after rigging: a new carriage still runs out half way
                 _rig_halves(scene, g, Vector(g["handoff_out"]), g["handoff_travel"], ctrl, g.get("handoff_when", "together"))
@@ -2064,18 +2593,46 @@ def rig_fronts(settings, scene, objects=None):
             centre = sum(pts, Vector()) / len(pts)
             cup = sum((c.matrix_world.translation for c in cups), Vector()) / len(cups)
             sign = 1.0 if (cup - centre).dot(side) > 0 else -1.0
-            edge = max(p.dot(side) * sign for p in pts) * sign
-            front = max(p.dot(out) for p in pts)
-            pivot = centre + side * (edge - centre.dot(side)) + out * (front - centre.dot(out))
-            fixed, moving = _hinge_pair(scene, _base_name(g.name), g.parent, _frame(pivot, out, axis))
-            # the turn that swings the door's middle outward
-            turn = Matrix.Rotation(0.3, 3, axis) @ (centre - pivot)
-            turned = angle if turn.dot(out) > 0 else -angle
+            toward = side * sign  # toward the hinge edge
+            edge = max(p.dot(toward) for p in pts)
+            back, front = _slab(g, out)
+            # the hinge's frame: x inboard, y back into the cabinet, origin the cup's centre on
+            # the door's back face, 22.5 mm in from the edge (a 35 mm cup bored 5 mm from it), or
+            # where Woodwork's stand-in says if that is a bore distance a hinge can take (2-8 mm);
+            # another program's marker only says which edge
+            inset = edge - cup.dot(toward)
+            if cups[0].get("handoff_source_marker") or not 0.0195 <= inset <= 0.0255:
+                inset = 0.0225
+            origin = cup + toward * ((edge - inset) - cup.dot(toward)) + out * (back - cup.dot(out))
+            inboard = -toward
+            z = inboard.cross(-out)
+            frame = _frame(origin, -out, z)
+            link = _linkage(cups[0])
+            swing, clash = _clear_swing(frame, pts, front - back, link, angle,
+                                        [(hp, ho) for h, hp, ho in fronts if h is not g], still)
+            if clash:
+                notes.append(f"{_base_name(g.name)} meets something in front of it as it opens")
+            elif swing < angle - 0.01:
+                notes.append(f"{_base_name(g.name)} opens {math.degrees(swing):.0f} degrees, clear of its neighbours")
+            fixed, moving = _hinge_pair(scene, _base_name(g.name), g.parent, frame)
+            path = hinge_path(link, swing)
+            turn = swing * (path[5] if path else 1.0)
+            if path is None or path[5] < 0.999:
+                notes.append(f"{_base_name(g.name)}: its hinge opens only {math.degrees(turn):.0f} degrees")
             _reparent(g, moving)
-            # local Z of `fixed` is the hinge axis
-            _drive(moving, "rotation_euler", 2, ctrl, turned)
-            shut_doors.append((pts, out, moving, turned))
+            _phase(fixed, ctrl)
+            _drive_poly(moving, "rotation_euler", 2, fixed, [-turn])
+            if path:
+                scale = lambda us: [u / path[5] for u in us]
+                us = scale(path[0])
+                fit = {"x": _fit(us, path[1]), "y": _fit(us, path[2]),
+                       "turns": [_fit(us, path[3]), _fit(us, path[4])]}
+                _drive_poly(moving, "location", 0, fixed, fit["x"])
+                _drive_poly(moving, "location", 1, fixed, fit["y"])
+                fixed["handoff_path"] = json.dumps(fit)
+            shut_doors.append((pts, out, fixed))
             g["handoff_rigged"] = True
+            _rig_levers(scene, g, ctrl)
             right = (-out).cross(Vector((0, 0, 1)))
             doors.append({"door": _base_name(g.name), "hinges": len(cups),
                           "hinge_side": "right" if (cup - centre).dot(right) > 0 else "left"})
@@ -2113,8 +2670,8 @@ def rig_fronts(settings, scene, objects=None):
                     if c.get("handoff_rig") and c.animation_data:
                         _drive(c, "location", 1, ctrl, -travel / 2, "last")
         _rig_halves(scene, g, out, travel, ctrl, "last")
-        for _, _, m, turned in ahead:
-            _drive(m, "rotation_euler", 2, ctrl, turned, "first")
+        for _, _, fixed in ahead:
+            _phase(fixed, ctrl, "first")
         notes.append(f"{_base_name(g.name)} waits for its doors")
     bpy.context.view_layer.update()
     return {"doors": doors, "drawers": drawers, "control": CONTROL, "notes": notes}
@@ -2132,6 +2689,8 @@ def rig_fronts(settings, scene, objects=None):
 # hinges and runners), so the wood picker, glass and opening fronts work unchanged.
 #
 # Patterns are matched against the object's name without Blender's .001 ending.
+
+HB_ROOT_KEYS = ("IS_FRAMELESS_CABINET_CAGE", "IS_FACE_FRAME_CABINET_CAGE")
 
 SOURCES = {
     "cabinet_vision": {
@@ -2168,7 +2727,9 @@ SOURCES = {
         "hide": r"^(Bore ?Hole)$|^Mesh_\d+$",
         "hide_group": r"^Case ?boring$",
         "grain": "longest",  # PYTHA lays grain along a part's longest side, always
-    },
+    },    # Home Builder 5 (Blender add-on by Andrew Peel): its objects say what they are in their own
+    # properties (IS_DOOR_FRONT, IS_DRAWER_BOX, hb_part_role ...): see bake_home_builder
+    "home_builder": {"label": "Home Builder", "detect_props": HB_ROOT_KEYS, "copy": True},
 }
 
 
@@ -2217,6 +2778,8 @@ def _in_group(table, key, obj):
 
 def source_of(scene):
     """The key of SOURCES the scene's job comes from, or "solidcraft"."""
+    if scene.get("handoff_hb_copy"):
+        return "home_builder"
     names = [_base_name(o.name) for o in scene.objects if o.type == "MESH"]
     groups = {_base_name(o.name) for o in scene.objects if o.type == "EMPTY"} | \
              {_base_name(c.name) for c in bpy.data.collections} | \
@@ -2225,6 +2788,8 @@ def source_of(scene):
         if table.get("detect") and sum(1 for n in names if re.search(table["detect"], n)) >= 5:
             return key
         if table.get("detect_groups") and sum(1 for g in groups if re.search(table["detect_groups"], g)) >= 2:
+            return key
+        if table.get("detect_props") and any(o.get(k) for o in scene.objects for k in table["detect_props"]):
             return key
     return "solidcraft"
 
@@ -2238,13 +2803,15 @@ def _overlap(a0, a1, b0, b1):
     return min(a1, b1) - max(a0, b0)
 
 
-def _marker(scene, name, coll, origin, out, length=None):
-    """A stand-in empty Handoff's rigging reads: -Y = `out`, Z up. Kept out of the hardware swap."""
+def _marker(scene, name, coll, origin, out, length=None, own=True):
+    """A stand-in empty Handoff's rigging reads: -Y = `out`, Z up. `own`: the job draws its own
+    hardware there, so it is kept out of the hardware swap."""
     o = bpy.data.objects.new(name, None)
     coll.objects.link(o)
     o.empty_display_size = 0.02
     o.matrix_world = _frame(origin, -out, Vector((0, 0, 1)))
-    o["handoff_detail"] = True  # the job's own hardware stays: no picked model on top
+    if own:
+        o["handoff_detail"] = True  # the job's own hardware stays: no picked model on top
     o["handoff_source_marker"] = True
     return o
 
@@ -2546,6 +3113,193 @@ def prepare_by_groups(scene, key, table, report):
     return report
 
 
+# --------------------------------------------------------------------------------------------
+# Home Builder (Blender cabinet add-on): its cabinets are live Geometry Nodes objects, so the job
+# is copied as plain meshes into a scene of its own ("<scene> render") and rigged there. The
+# Home Builder scene itself is never changed: edit there, delete the render scene, run again.
+# --------------------------------------------------------------------------------------------
+
+HB_ROOT = HB_ROOT_KEYS
+HB_FRONT_ROLES = {"DOOR", "LEFT_DOOR", "RIGHT_DOOR", "DRAWER_FRONT", "PULLOUT_FRONT"}
+HB_KEYS = re.compile(r"^(IS_[A-Z_]+|hb_part_role|hb_hinge|CABINET_PART)$")
+
+
+def _hb_front_kind(obj):
+    """door / drawer / flip (hinged at the top) / None for an object Home Builder made."""
+    role = obj.get("hb_part_role", "")
+    if obj.get("IS_FLIP_UP_DOOR") or obj.get("hb_hinge") in ("TOP", "BOTTOM"):
+        return "flip"
+    if obj.get("IS_DOOR_FRONT") or role in ("DOOR", "LEFT_DOOR", "RIGHT_DOOR"):
+        return "door"
+    if obj.get("IS_DRAWER_FRONT") or obj.get("IS_PULLOUT_FRONT") or role in ("DRAWER_FRONT", "PULLOUT_FRONT"):
+        return "drawer"
+    return None
+
+
+def _hb_root(obj):
+    """The cabinet an object belongs to (its cabinet cage), else its topmost parent."""
+    top = obj
+    while obj is not None:
+        if any(obj.get(k) for k in HB_ROOT):
+            return obj
+        top, obj = obj, obj.parent
+    return top
+
+
+def _hb_hidden(obj):
+    return bool(obj.get("IS_GEONODE_CAGE") or obj.get("IS_2D_ANNOTATION")) or obj.hide_render \
+        or obj.display_type in ("WIRE", "BOUNDS")
+
+
+def bake_home_builder(scene):
+    """The Home Builder job in `scene` as plain meshes in a scene of its own, its fronts grouped
+    with hinge and runner markers like a SolidCraft export. Returns (scene, report)."""
+    report = {"source": "home_builder", "doors": 0, "drawers": 0, "rollouts": 0, "metal": 0, "hidden": 0}
+    name = f"{scene.name} render"
+    old = bpy.data.scenes.get(name)
+    if old is not None and old.get("handoff_hb_copy"):
+        report["note"] = "already copied (delete the render scene to copy again)"
+        return old, report
+    if bpy.context.scene is scene:
+        dg = bpy.context.evaluated_depsgraph_get()
+    else:
+        dg = scene.view_layers[0].depsgraph
+        dg.update()
+    new = bpy.data.scenes.new(name)
+    new["handoff_hb_copy"] = scene.name
+    new["handoff_source"] = "home_builder"
+    for attr in ("system", "scale_length", "length_unit"):
+        setattr(new.unit_settings, attr, getattr(scene.unit_settings, attr))
+    new.world = scene.world
+    new.render.fps = scene.render.fps
+    coll = bpy.data.collections.new("Home Builder job")
+    new.collection.children.link(coll)
+    copies = {}
+    for o in scene.objects:
+        if o.type in ("LIGHT", "CAMERA"):
+            new.collection.objects.link(o)  # the same lights and cameras
+            if o is scene.camera:
+                new.camera = o
+            continue
+        if o.type != "MESH" or _hb_hidden(o) or not o.visible_get():
+            continue
+        me = bpy.data.meshes.new_from_object(o.evaluated_get(dg), preserve_all_data_layers=True, depsgraph=dg)
+        if not me.polygons:
+            bpy.data.meshes.remove(me)
+            continue
+        c = bpy.data.objects.new(o.name, me)
+        coll.objects.link(c)
+        c.matrix_world = o.matrix_world.copy()
+        for k in o.keys():
+            if HB_KEYS.match(k):
+                c[k] = o[k]
+        c["handoff_hb_of"] = o.name
+        copies[o] = c
+    # what each copy is, for the materials: fronts, drawer boxes, cabinets, or not a board
+    under = lambda o, test: any(test(p) for p in _ancestors(o))
+    for o, c in copies.items():
+        if o.get("IS_CABINET_PULL") or under(o, lambda p: p.get("IS_CABINET_PULL")):
+            c["handoff_role"] = ""
+            c["handoff_detail"] = True  # the pull keeps Home Builder's finish
+            report["metal"] += 1
+        elif _hb_front_kind(o):
+            c["handoff_role"] = "fronts"
+        elif o.get("IS_DRAWER_BOX") or under(o, lambda p: p.get("IS_DRAWER_BOX")):
+            c["handoff_role"] = "boxes"
+        elif o.get("IS_GEONODE_WALL") or "Wall" in o.get("hb_part_role", "") or o.get("IS_WALL_BP"):
+            c["handoff_role"] = ""
+        else:
+            c["handoff_role"] = "carcass"
+    bpy.context.view_layer.update() if bpy.context.scene is new else None
+    groups = bpy.data.collections.new("Handoff groups")
+    new.collection.children.link(groups)
+    up = Vector((0, 0, 1))
+    for o, c in copies.items():
+        kind = _hb_front_kind(o)
+        if kind is None:
+            continue
+        if kind == "flip":
+            report.setdefault("flip_ups_left_shut", []).append(o.name)
+            continue
+        # what moves with it: its own children (a pull, a frameless drawer's box), and on a face
+        # frame cabinet whatever else hangs on its pivot (the drawer box)
+        scope = o.parent if o.parent is not None and o.parent.get("hb_part_role") == "FRONT_PIVOT" else o
+        members = [c] + [copies[d] for d in scope.children_recursive
+                         if d in copies and d is not o and not _hb_front_kind(d)]
+        flo, fhi = _wbox([c])
+        size = fhi - flo
+        thin = min(range(2), key=lambda i: size[i])
+        root = _hb_root(o)
+        rc = sum(_wbox([root.evaluated_get(dg)]), Vector()) / 2 if root is not o else (flo + fhi) / 2
+        fc = (flo + fhi) / 2
+        out = Vector((0, 0, 0))
+        out[thin] = 1.0 if fc[thin] >= rc[thin] else -1.0
+        n = report["drawers"] + report["doors"] + 1
+        g = bpy.data.objects.new(f"Home Builder {kind.title()} {n}", None)
+        groups.objects.link(g)
+        g.empty_display_size = 0.05
+        alo, ahi = _wbox(members)
+        g.matrix_world = Matrix.Translation((alo + ahi) / 2)  # (the copy isn't evaluated yet: set it whole)
+        g["handoff_source_group"] = "home_builder"
+        for m in members:
+            _reparent(m, g)
+        if kind == "drawer":
+            box = [m for m in members if m.get("handoff_role") == "boxes"]
+            rest = _wbox(box) if box else None
+            depth = (rest[1][thin] - rest[0][thin]) if box else 0.45
+            at = fc.copy()
+            at[thin] = fhi[thin] if out[thin] < 0 else flo[thin]  # the front's back face, where the box starts
+            at.z = rest[0].z if box else flo.z
+            mk = _marker(new, f"HW_slide_under_{round(depth * 100) * 10}_mm_{report['drawers'] + 1}", groups, at, out,
+                         own=False)  # Home Builder draws no runners or hinges: the picked ones go on
+            _reparent(mk, g)
+            report["drawers"] += 1
+            continue
+        # the hinge edge: where the door turns about in Home Builder, its pivot (face frame) or its
+        # own origin (frameless doors are drawn from their hinge edge); closets name it
+        left = out.cross(up)
+        along = 0 if abs(left.x) > abs(left.y) else 1
+        side = o.get("hb_hinge")
+        if side in ("LEFT", "RIGHT"):
+            on_left = side == "LEFT"
+        else:
+            pivot = o.parent if o.parent is not None and o.parent.get("hb_part_role") == "FRONT_PIVOT" else o
+            p = pivot.matrix_world.translation
+            on_left = ((p[along] - fc[along]) * left[along]) > 0
+        edge = fc.copy()
+        edge[along] = (fhi if (left[along] > 0) == on_left else flo)[along]
+        inboard = Vector((0, 0, 0))
+        inboard[along] = 1.0 if fc[along] > edge[along] else -1.0
+        h_mm = size.z * 1000
+        count = 2 if h_mm <= 900 else 3 if h_mm <= 1600 else 4 if h_mm <= 2000 else 5
+        lo_z, hi_z = flo.z + 0.1, fhi.z - 0.1
+        for i in range(count):
+            # the cup's centre on the door's back face, 22.5 mm in from the hinge edge (where the
+            # picked hinge model goes)
+            at = edge - out * (size[thin] / 2) + inboard * 0.0225
+            at.z = lo_z + (hi_z - lo_z) * i / (count - 1)
+            mk = _marker(new, f"HW_hinge_{n * 10 + i}", groups, at, out, own=False)
+            _reparent(mk, g)
+            # its plate on the cabinet side, where the built-in hinge's arm meets it: a 35 mm cup
+            # 22.5 mm in from the edge, the plate 5.5 mm outboard of that and 39 mm back
+            # (Woodwork's plate frame: X out of the cabinet, Y inboard, Z up)
+            cup = at
+            pl = bpy.data.objects.new(f"HW_hinge_plate_{n * 10 + i}", None)
+            groups.objects.link(pl)
+            pl.empty_display_size = 0.02
+            pl.matrix_world = _frame(cup - inboard * 0.0055 - out * 0.039, inboard, up)
+            pl["handoff_source_marker"] = True
+        report["doors"] += 1
+    return new, report
+
+
+def _ancestors(obj):
+    p = obj.parent
+    while p is not None:
+        yield p
+        p = p.parent
+
+
 def _full_groups(obj):
     """Like _groups_of, with Blender's own names (kept unique), for telling groups apart."""
     out = []
@@ -2570,12 +3324,29 @@ def _full_groups(obj):
 def ready_source(scene):
     """Notes where the job comes from and, for another program's job, groups its fronts (once)."""
     key = source_of(scene)
+    if SOURCES.get(key, {}).get("copy") and not scene.get("handoff_hb_copy"):
+        new, report = bake_home_builder(scene)
+        report["scene"] = new.name
+        win = getattr(bpy.context, "window", None)
+        if win is not None:
+            win.scene = new  # carry on in the copy
+        return report
     scene["handoff_source"] = key
+    if scene.get("handoff_hb_copy"):
+        return {"source": key, "scene": scene.name}
     return prepare_source(scene, key) if key != "solidcraft" else {"source": key}
+
+
+def job_scene(scene):
+    """ready_source, then the scene to work in: a Home Builder job's render copy, else `scene`."""
+    report = ready_source(scene)
+    return bpy.data.scenes.get(report.get("scene", "")) or scene, report
 
 
 def role_by_source(obj, key):
     """fronts / boxes / carcass for another program's part, or None when it isn't a board."""
+    if "handoff_role" in obj:  # set when the job was copied (Home Builder)
+        return obj["handoff_role"] or None
     table = SOURCES.get(key, {})
     if _src_match(table, "not_board", obj) or _in_group(table, "not_board_group", obj):
         return None
@@ -2790,7 +3561,7 @@ def _unedge(obj):
 
 def find_materials(scene):
     """Fills the list from the design, keeping choices already made. Returns the number of rows."""
-    ready_source(scene)
+    scene, _ = job_scene(scene)
     counts = {}
     for o in _boards(scene):
         for i, s in enumerate(o.material_slots):
@@ -2811,6 +3582,8 @@ def find_materials(scene):
             wood = guess_wood(base)
             if find_look(base, looks):
                 row.use = "looks"
+            elif scene.get("handoff_hb_copy"):
+                pass  # Home Builder's own woods are already drawn at real size: kept unless picked
             elif wood:  # a first try with nothing to set up: the add-on's own look for that name
                 row.use, row.wood, row.edge = "wood", wood, WOODS[wood][6]
         row.count = len(users)
@@ -3354,6 +4127,406 @@ class HANDOFF_PT_materials(bpy.types.Panel):
         r.operator(HANDOFF_OT_save_material_set.bl_idname, text="", icon="FILE_TICK")
 
 
+
+# --------------------------------------------------------------------------------------------
+# Feet and shelf pins. Woodwork's casters ("<Cabinet> Caster <n>") and adjustable legs
+# ("<Cabinet> Leg <n>") are plain stand-in bodies the height of the plinth; its shelf pins are
+# only holes. Each foot gets a model built for its own height (wheel and fork scale with it;
+# plate, screws, sheet thickness and brake tabs stay real size), and each pin hole under a loose
+# shelf a round 5 mm pin. Empty holes stay empty. A worktop's "Wing Leg" is a post, not a foot.
+# --------------------------------------------------------------------------------------------
+
+FOOT_RE = re.compile(r"[ _](Caster|Leg)[ _](\d+)$")
+SHELF_RE = re.compile(r"[ _]Shelf[ _][\d_.]+$")
+PIN_SETBACK_MM = 37.0  # Woodwork's pin rows, in from a shelf's front and back
+PIN_R_MM = 2.5
+CASTER_PLATE_MM, CASTER_SCREWS_MM, CASTER_PLATE_T = 80.0, 60.0, 3.5
+CASTER_REF_TOP = 129.2  # the drawn caster's raceway top (a 4 in wheel), before scaling
+LEG_FOOT_R = 22.25  # 1-3/4 in foot
+
+
+def _mm_mesh(name, verts, faces, finish, solid=0.0, bevel=0.0, sharp=35):
+    """A mesh from mm points, merged, its normals outward; `solid`: a sheet's real thickness."""
+    me = bpy.data.meshes.new(name)
+    me.from_pydata([tuple(c * 0.001 for c in v) for v in verts], [], faces)
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-7)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(me)
+    bm.free()
+    for p in me.polygons:
+        p.use_smooth = True
+    me.set_sharp_from_angle(angle=math.radians(sharp)) if hasattr(me, "set_sharp_from_angle") else None
+    me.materials.append(_finish_material(finish))
+    o = bpy.data.objects.new(name, me)
+    if solid:
+        m = o.modifiers.new("Sheet", "SOLIDIFY")
+        m.thickness, m.offset, m.use_even_offset = solid * 0.001, 0.0, True
+    if bevel:
+        m = o.modifiers.new("Edge", "BEVEL")
+        m.width, m.segments, m.limit_method = bevel * 0.001, 3, "ANGLE"
+        m.angle_limit = math.radians(50)
+        m.harden_normals = True
+    return o
+
+
+def _grid(rows):
+    n = len(rows[0])
+    return [p for r in rows for p in r], [(i * n + j, i * n + j + 1, (i + 1) * n + j + 1, (i + 1) * n + j)
+                                          for i in range(len(rows) - 1) for j in range(n - 1)]
+
+
+def _spin(profile, axis, at, n=96):
+    """A grid spun round `axis` ("x" or "z") through `at`, from [(radius, along)]."""
+    rows = []
+    for r, h in profile:
+        row = []
+        for k in range(n + 1):
+            a = 2 * math.pi * k / n
+            c, s = r * math.cos(a), r * math.sin(a)
+            row.append((at[0] + c, at[1] + s, at[2] + h) if axis == "z" else (at[0] + h, at[1] + c, at[2] + s))
+        rows.append(row)
+    return _grid(rows)
+
+
+def _sheet(outline, x0, x1):  # an outline in (y, z), x0..x1 thick
+    n = len(outline)
+    v = [(x0, *p) for p in outline] + [(x1, *p) for p in outline]
+    return v, [tuple(range(n))[::-1], tuple(range(n, 2 * n))] + [(i, (i + 1) % n, (i + 1) % n + n, i + n) for i in range(n)]
+
+
+def _catmull(points, n=6):
+    out = []
+    for i in range(len(points) - 1):
+        a, b, c, d = points[max(i - 1, 0)], points[i], points[i + 1], points[min(i + 2, len(points) - 1)]
+        for k in range(n):
+            t = k / n
+            out.append(tuple(0.5 * (2 * b[j] + (c[j] - a[j]) * t + (2 * a[j] - 5 * b[j] + 4 * c[j] - d[j]) * t * t
+                                    + (3 * b[j] - a[j] - 3 * c[j] + d[j]) * t ** 3) for j in range(len(b))))
+    return out + [tuple(points[-1])]
+
+
+def _caster_parts(height_mm):
+    """A swivel caster with a side brake, `height_mm` from the floor to the top of its plate. Origin
+    on the floor under the swivel, Z up, the brake toward -Y, the wheel trailing toward -X.
+    Drawn at 4 in (the workbench film's caster), then the wheel, fork and swivel scaled to fit
+    under an 80 mm plate; the plate, its screws, sheet thickness and the brake's foot tabs stay
+    real size."""
+    zinc, rub, core, dark = "caster zinc", "caster rubber", "caster core dark grey", "caster shadow black"
+    s = (height_mm - CASTER_PLATE_T) / CASTER_REF_TOP
+    cy, cz = -37.8, 50.8  # the axle, drawn
+    turn = Matrix.Rotation(math.radians(-9), 3, "X")  # the brake rocker, off
+
+    def place(v, how="", pivot=None):
+        v = Vector(v)
+        if how in ("rocker", "tab"):
+            if how == "tab":  # the foot tab keeps its size, its root stays on the scaled arm
+                v = Vector(pivot) * s + (v - Vector(pivot))
+            else:
+                v = v * s
+            axle = Vector((0, cy * s, cz * s))
+            v = axle + turn @ (v - axle)
+        else:
+            v = v * s
+        return (v.y, -v.x, v.z)  # brake +X -> -Y, trail -Y -> -X
+
+    parts = []
+
+    def add(name, vf, finish, how="", pivot=None, **kw):
+        v, f = vf
+        parts.append(_mm_mesh(name, [place(p, how, pivot) for p in v], f, finish, **kw))
+
+    def mirror_both(q):
+        return q + [(r, -x) for r, x in q[::-1]]
+
+    ax = (0, cy, cz)
+    hub = [(6, 17.6), (15, 17.6), (16.4, 16.4), (17.2, 9), (19, 7.2), (33, 7.4), (35.4, 8.6), (37, 12.5),
+           (38.6, 14.8), (40.4, 15.6)]
+    tread = _catmull([(40.4, 15.6), (43.4, 15.75), (46.3, 14.6), (48.7, 11.8), (50.2, 7), (50.75, 1.6)], 5) + \
+        [(50.8, 0.7), (51.0, 0.35), (51.0, 0)]
+    add("tread", _spin(mirror_both(tread), "x", ax), rub)
+    add("wheel core", _spin(hub, "x", ax), core)
+    add("wheel core back", _spin([(r, -x) for r, x in hub], "x", ax), core)
+    race = _catmull([(9, 129.2), (20, 129.2), (27.5, 128.9), (31, 127.2), (32.4, 124), (32.5, 120.4)], 5) + \
+        [(32.2, 119), (30.8, 118.6), (28, 118.4)]
+    add("raceway", _spin(race, "z", (0, 0, 0)), zinc, solid=0.8)
+    add("swivel boss", _spin([(28, 121), (28, 116.8), (9, 116.8), (8, 112.5), (0, 112.2)], "z", (0, 0, 0), 64), zinc, bevel=0.6)
+    X, top, r = 20.4, 117.2, 5.0
+    S = [(-X, 36.9 + (top - r - 36.9) * (1 - math.cos(math.pi / 2 * k / 47))) for k in range(48)]
+    S += [(-X + r - r * math.cos(a), top - r + r * math.sin(a)) for a in [math.pi / 2 * k / 8 for k in range(1, 9)]]
+    half = S + [(-X + r + (2 * (X - r)) * k / 8, top) for k in range(1, 8)]
+    S = half + [(-x, z) for x, z in S[::-1]]
+
+    def edges(z):
+        if z <= cz:
+            q = math.sqrt(max(0, 14 ** 2 - (cz - z) ** 2))
+            return cy - q, cy + q
+        t = min(1, (z - cz) / (top - 6 - cz))
+        return cy - 14 + 9 * t ** 1.6 - 4 * max(0, t - 0.8) * 5, cy + 14 + 53 * math.sin(math.pi / 2 * t) ** 1.35
+
+    add("fork", _grid([[(x, a + (b - a) * j / 20, z) for j in range(21)] for x, z in S for a, b in [edges(z)]]),
+        zinc, solid=2.4, bevel=0.7)
+    B = [(cy - 13, cz - 3), (cy - 12, cz + 20), (cy - 17, cz + 44), (cy - 8, cz + 50), (cy + 8, cz + 50),
+         (cy + 12, cz + 24), (cy + 13, cz - 3)] + \
+        [(cy + 13 * math.cos(a), cz - 3 - 13 * math.sin(a)) for a in [math.pi * k / 14 for k in range(1, 14)]]
+    add("brake bracket", _sheet(B, 21.9, 23.7), zinc, bevel=0.6)
+
+    def q(y, z, w, h):
+        return [(y - w / 2, z - h / 2), (y + w / 2, z - h / 2), (y + w / 2, z + h / 2), (y - w / 2, z + h / 2)]
+
+    add("bracket slot", _sheet(q(cy + 1, cz + 38, 6, 10), 23.4, 23.78), dark)
+    add("bracket hook", _sheet(q(cy + 1.5, cz + 31.4, 9, 4.4), 23.4, 28.5), zinc, bevel=1.1)
+    add("bracket stop", _sheet(q(cy + 1, cz + 17.6, 6, 7), 23.4, 27), zinc, bevel=0.9)
+
+    def hexa(rad, t=0):
+        return [(cy + rad * math.cos(math.pi / 3 * k + t), cz + rad * math.sin(math.pi / 3 * k + t)) for k in range(6)]
+
+    add("axle head", _sheet(hexa(8.6), -27.4, -22.4), zinc, bevel=0.8)
+    add("axle washer", _spin([(0, -22.6), (11, -22.6), (11, -21.4)], "x", ax, 64), zinc, bevel=0.3)
+    add("axle spacer", _spin([(8, 21), (8, 17), (8, -17), (8, -21)], "x", ax, 48), zinc)
+    hub_r = 15
+
+    def arm(sd):
+        return [(sd * 11, 10.2), (sd * 30, 8.2), (sd * 38, 9.0), (sd * 66, 9.0), (sd * 66, 2.0), (sd * 60, -3.5),
+                (sd * 40, -5.5), (sd * 24, -9.5)]
+
+    O = [(cy + y, cz + z) for y, z in arm(1)] + \
+        [(cy + hub_r * math.cos(a), cz + hub_r * math.sin(a)) for a in [math.radians(-42 - 96 * k / 10) for k in range(11)]] + \
+        [(cy + y, cz + z) for y, z in arm(-1)[::-1]] + \
+        [(cy + hub_r * math.cos(a), cz + hub_r * math.sin(a)) for a in [math.radians(130 - 80 * k / 10) for k in range(11)]]
+    add("brake rocker", _sheet(O, 24.5, 27.2), zinc, "rocker", bevel=0.8)
+    add("rocker nut", _sheet(hexa(9, 0.2), 27.2, 33.4), zinc, "rocker", bevel=0.9)
+    add("rocker stud", _spin([(0, 36), (3.8, 36), (4.6, 35.2), (4.6, 33)], "x", ax, 48), zinc, "rocker")
+    for sd, word in ((-1, "on"), (1, "off")):
+        rr, L = 5, 34
+        sec = [(25.85, cz + 1.5 + k * 0.75) for k in range(4)] + \
+            [(25.85 + rr - rr * math.cos(a), cz + 3.9 + rr * math.sin(a)) for a in [math.pi / 2 * k / 8 for k in range(9)]]
+        sec += [(30.85 + (L - 6) * k / 14, cz + 8.9) for k in range(1, 15)]
+        x0, z0 = sec[-1]
+        bend = 1 if sd < 0 else 0.35
+        sec += [(x0 + 6 * math.sin(a), z0 - 6 * (1 - math.cos(a))) for a in [math.radians(80 * bend) * k / 8 for k in range(1, 9)]]
+        d = [0.0]
+        for a, b in zip(sec, sec[1:]):
+            d.append(d[-1] + math.dist(a, b))
+        rows = []
+        for (x, z), u in zip(sec, d):
+            e = min(1, max(0, (u - (d[-1] - 7)) / 7))
+            w = 14.5 - 7 * (1 - math.sqrt(max(0, 1 - e * e * 0.98)))
+            rows.append([(x, cy + sd * 51.5 + w * (j / 12 * 2 - 1), z) for j in range(13)])
+        add(f"brake tab {word}", _grid(rows), zinc, "tab", pivot=(25.85, cy + sd * 51.5, cz + 1.5), solid=2.5, bevel=0.7)
+    A = []
+    for k in range(17):
+        ang = math.radians(38 + 34 * k / 16)
+        rr = 53.6 if k > 2 else 53.6 + (3 - k) ** 2 * 0.9
+        A.append([(-19 + 39 * j / 16, cy - rr * math.cos(ang), cz + rr * math.sin(ang)) for j in range(17)])
+    A = [row + [(20 + 4.6 * math.sin(b), y + (cy - y) * (1 - math.cos(b)) * 0.09, z + (cz - z) * (1 - math.cos(b)) * 0.09)
+                for b in [math.pi / 2 * j / 6 for j in range(1, 7)] for y, z in [row[-1][1:]]] for row in A]
+    A = [row + [(24.6, row[-1][1] + (cy - row[-1][1]) * f, row[-1][2] + (cz - row[-1][2]) * f) for f in (0.08, 0.16, 0.22)]
+         for row in A]
+    add("brake shoe", _grid(A), zinc, solid=2.0, bevel=0.6)
+    # the plate, real size whatever the height, and its four screws (heads under it)
+    h0 = height_mm - CASTER_PLATE_T
+    half_p, half_s = CASTER_PLATE_MM / 2, CASTER_SCREWS_MM / 2
+    parts.append(_prism("caster plate", _round_rect(-half_p, half_p, -half_p, half_p, 6), h0, height_mm, zinc, bevel=0.6))
+    parts += [_hex_screw(f"plate screw {i + 1}", h0, zinc, at=(x * half_s, y * half_s), r=4.2, h=2.4, socket=2.5,
+                         axis="Z", sign=-1.0, drive="cross")
+              for i, (x, y) in enumerate(((-1, -1), (1, -1), (1, 1), (-1, 1)))]
+    return parts
+
+
+def _turned(name, profile, finish, segments=64):
+    """A part turned round Z through the origin, mm: `profile` [(radius, z)]."""
+    o = _lathe(name, profile, finish, segments=segments)
+    o.data.transform(Matrix.Rotation(math.pi / 2, 4, "X"))  # _lathe's axis is Y
+    return o
+
+
+def _leg_parts(height_mm, clip=True):
+    """The shop's black plastic adjustable leg, `height_mm` from the floor to the top of its
+    flange (95 to 125 mm by turning the foot; lower, the tube is cut down). Origin on the floor
+    under its middle, Z up; the toe-kick clip faces -Y."""
+    H, black = height_mm, "leg black plastic"
+    flange_t, foot_h, tube_h = 4.0, 14.0, 52.0
+    tube_top = H - flange_t
+    tube_bot = max(foot_h + 6.0, tube_top - tube_h)
+    parts = [_turned("leg foot", [(0, 0), (LEG_FOOT_R - 0.8, 0), (LEG_FOOT_R, 0.8), (LEG_FOOT_R, 5.0), (LEG_FOOT_R - 1.2, 6.4),
+                                  (16.5, 9.0), (14.0, 10.2), (14.0, foot_h), (0, foot_h)], black)]
+    # the grip ribs round the foot's shoulder
+    for k in range(16):
+        rib = _box(f"foot rib {k + 1}", 13.5, 20.5, -1.1, 1.1, 5.0, 10.0, black, 0.4)
+        rib.data.transform(Matrix.Rotation(2 * math.pi * k / 16, 4, "Z"))
+        parts.append(rib)
+    # the threaded spindle: as much shows as the foot is turned out
+    pitch, prof, z = 2.5, [(0, foot_h - 1)], foot_h - 1
+    while z < tube_bot + 6:
+        prof += [(9.0, z), (10.0, z + pitch * 0.4), (10.0, z + pitch * 0.55), (9.0, z + pitch * 0.95)]
+        z += pitch
+    prof.append((0, z))
+    parts.append(_turned("leg spindle", prof, black, 48))
+    parts.append(_turned("leg tube", [(0, tube_bot), (13.0, tube_bot), (15.0, tube_bot + 2.0), (15.0, tube_top - 10),
+                                      (24.0, tube_top - 2), (31.5, tube_top - 1), (31.5, tube_top), (0, tube_top)], black))
+    for k in range(12):  # ribs up the tube
+        rib = _box(f"tube rib {k + 1}", 14.0, 16.6, -0.9, 0.9, tube_bot + 4.0, tube_top - 11, black, 0.4)
+        rib.data.transform(Matrix.Rotation(2 * math.pi * (k + 0.5) / 12, 4, "Z"))
+        parts.append(rib)
+    for k in range(6):  # gussets under the flange
+        g = _prism(f"leg gusset {k + 1}", [(14.5, tube_top - 18), (16.0, tube_top - 18), (30.0, tube_top - 1.5), (14.5, tube_top - 1.5)],
+                   -1.2, 1.2, black, axis="Y")
+        g.data.transform(Matrix.Rotation(2 * math.pi * k / 6, 4, "Z"))
+        parts.append(g)
+    parts.append(_turned("leg flange", [(0, tube_top), (32.0, tube_top), (32.0, H - 0.6), (31.4, H), (0, H)], black))
+    parts += [_hex_screw(f"flange screw {k + 1}", tube_top, "zinc", at=(24 * math.cos(a), 24 * math.sin(a)), r=4.2, h=2.4,
+                         socket=2.5, axis="Z", sign=-1.0, drive="cross")
+              for k, a in enumerate(math.radians(30 + 60 * i) for i in range(0, 6, 2))]
+    if clip:  # a collar on the tube with a hooked tab the toe kick's clip snaps over
+        zc = min(tube_top - 14, tube_bot + (tube_top - tube_bot) * 0.55)
+        parts.append(_turned("kick clip collar", [(16.4, zc - 5), (18.6, zc - 5), (18.6, zc + 5), (16.4, zc + 5), (16.4, zc - 5)], black))
+        parts.append(_box("kick clip tab", -5.5, 5.5, -33.0, -17.5, zc - 3, zc + 3, black, 0.6))
+        parts.append(_box("kick clip hook", -5.5, 5.5, -34.5, -31.0, zc - 3, zc + 9, black, 0.6))
+    return parts
+
+
+def _pin_parts():
+    """A plain round 5 mm shelf pin: origin at its hole's middle on the panel face, +X out into
+    the cabinet, Z up (the shelf rests on top of it)."""
+    nickel = "pin nickel"
+    return [_cylinder("pin shank", PIN_R_MM, -8.0, 0.0, "X", nickel, segments=24),
+            _cylinder("pin collar", 3.6, 0.0, 1.0, "X", nickel, segments=32),
+            _cylinder("pin", PIN_R_MM, 1.0, 9.4, "X", nickel, segments=24),
+            _cylinder("pin end", 2.1, 9.4, 9.9, "X", nickel, segments=24)]
+
+
+def _feet_model(scene, key, build, mirrored=False):
+    name = f"HW model {key}" + (" mirrored" if mirrored else "")
+    coll = bpy.data.collections.get(name)
+    if coll is not None and len(coll.objects):
+        return coll
+    if coll is None:
+        coll = bpy.data.collections.new(name)
+        _models_root(scene).children.link(coll)
+    objs = build()
+    _finishes(objs)
+    for o in objs:
+        if mirrored:
+            o.data.transform(Matrix.Scale(-1, 4, Vector((1, 0, 0))))
+            o.data.flip_normals()
+        coll.objects.link(o)
+    coll["handoff_file"] = key
+    return coll
+
+
+def _placement(name, coll, parent, matrix):
+    inst = bpy.data.objects.get(name)
+    if inst is None:
+        inst = bpy.data.objects.new(name, None)
+        for c in (parent.users_collection if parent else [bpy.context.scene.collection]):
+            c.objects.link(inst)
+    inst.instance_type = "COLLECTION"
+    inst.instance_collection = coll
+    inst.empty_display_size = 0.01
+    inst["handoff_detail"] = True
+    inst.parent = parent
+    inst.matrix_parent_inverse = Matrix.Identity(4)
+    inst.matrix_world = matrix
+    return inst
+
+
+def _in_frame(objs, frame_inv):
+    """All points of `objs`' meshes in a frame, as an (n, 3) array of mm."""
+    import numpy as np
+    out = []
+    for o in objs:
+        n = len(o.data.vertices)
+        if not n:
+            continue
+        co = np.empty(n * 3)
+        o.data.vertices.foreach_get("co", co)
+        m = np.array(frame_inv @ o.matrix_world)
+        co = co.reshape(-1, 3) @ m[:3, :3].T + m[:3, 3]
+        out.append(co * 1000.0)
+    return np.concatenate(out) if out else np.zeros((0, 3))
+
+
+def place_feet_and_pins(scene, feet=True, pins=True):
+    """Casters and legs to fit each cabinet's plinth, round pins in the holes under its loose
+    shelves. Run again, it rebuilds them."""
+    import numpy as np
+    report = {"casters": 0, "legs": 0, "pins": 0}
+    meshes = [o for o in scene.objects if o.type == "MESH" and not o.get("handoff_detail")]
+    for o in [o for o in scene.objects if o.get("handoff_foot") or o.get("handoff_pin")]:
+        bpy.data.objects.remove(o, do_unlink=True)
+    for o in meshes:  # back to the stand-ins
+        if o.get("handoff_foot_of") is not None:
+            o.hide_render = o.hide_viewport = False
+    if feet:
+        for o in meshes:
+            m = FOOT_RE.search(o.name)
+            if not m or re.search(r"[ _]Wing[ _]Leg[ _]\d+$", o.name):
+                continue
+            cab = o.parent
+            F = cab.matrix_world.copy() if cab else Matrix.Identity(4)
+            p = _in_frame([o], F.inverted())
+            lo, hi = p.min(0), p.max(0)
+            height = float(hi[2] - lo[2])
+            if height < 20:
+                continue
+            mid = (lo + hi) / 2
+            boards = [c for c in (cab.children_recursive if cab else []) if c.type == "MESH" and c is not o
+                      and not FOOT_RE.search(c.name)]
+            body = _in_frame(boards, F.inverted()) if boards else p
+            centre = (body.min(0) + body.max(0)) / 2
+            hround = round(height)
+            if m.group(1) == "Caster":
+                inboard = 1 if centre[0] > mid[0] else -1  # the model trails toward -X
+                coll = _feet_model(scene, f"caster {hround} mm", lambda h=hround: _caster_parts(h), mirrored=inboard > 0)
+                report["casters"] += 1
+            else:
+                front = mid[1] < centre[1]  # Woodwork's cabinets face -Y
+                coll = _feet_model(scene, f"leg {hround} mm" + (" clip" if front else ""),
+                                   lambda h=hround, c=front: _leg_parts(h, c))
+                report["legs"] += 1
+            at = F @ Matrix.Translation(Vector((mid[0], mid[1], lo[2])) * 0.001)
+            inst = _placement(f"{o.name} model", coll, cab, at)
+            inst["handoff_foot"] = o.name
+            o["handoff_foot_of"] = inst.name
+            o.hide_render = o.hide_viewport = True
+    if pins:
+        cabs = {}
+        for o in meshes:
+            if not SHELF_RE.search(o.name) or o.name.endswith("return") or o.parent is None:
+                continue
+            cabs.setdefault(o.parent, []).append(o)
+        for cab, shelves in cabs.items():
+            F = cab.matrix_world.copy()
+            Fi = F.inverted()
+            others = [c for c in cab.children_recursive if c.type == "MESH" and c not in shelves
+                      and not c.get("handoff_detail") and not FOOT_RE.search(c.name)]
+            pts = _in_frame(others, Fi)
+            coll = None
+            for sh in shelves:
+                p = _in_frame([sh], Fi)
+                lo, hi = p.min(0), p.max(0)
+                for k, (x, into) in enumerate(((lo[0], 1), (hi[0], -1))):
+                    for j, y in enumerate((lo[1] + PIN_SETBACK_MM, hi[1] - PIN_SETBACK_MM)):
+                        z = lo[2] - PIN_R_MM
+                        near = pts[(np.abs(pts[:, 0] - x) < 0.6) & (np.abs(pts[:, 1] - y) < 4) & (np.abs(pts[:, 2] - z) < 4)]
+                        if len(near):
+                            d = np.hypot(near[:, 1] - y, near[:, 2] - z)
+                            near = near[(d > 1.6) & (d < 3.4)]
+                        if len(near) < 6:
+                            continue  # no hole here (a fixed shelf, clips on strips)
+                        yc, zc = float(near[:, 1].mean()), float(near[:, 2].mean())
+                        coll = coll or _feet_model(scene, "shelf pin", _pin_parts)
+                        m = Matrix.Translation(Vector((x, yc, zc)) * 0.001)
+                        if into < 0:
+                            m = m @ Matrix.Rotation(math.pi, 4, "Z")
+                        inst = _placement(f"{sh.name} pin {k * 2 + j + 1}", coll, cab, F @ m)
+                        inst["handoff_pin"] = sh.name
+                        report["pins"] += 1
+    return report
+
+
 def apply_all(path, scene=None):
     """Wood photos (when looks.json has looks), the picked hardware and pulls, glass, and the
     opening fronts. `path`: looks.json, or None to go without one."""
@@ -3362,7 +4535,7 @@ def apply_all(path, scene=None):
     if path and not scene.handoff_looks_path:
         scene.handoff_looks_path = path
     report = {}
-    report["source"] = ready_source(scene)
+    scene, report["source"] = job_scene(scene)
     if not len(scene.handoff_mats) and not settings.get("looks"):
         find_materials(scene)  # first Apply on a new import: the woods its names point to
     if any(r.use != "keep" for r in scene.handoff_mats):
@@ -3372,6 +4545,7 @@ def apply_all(path, scene=None):
     report["glass"] = apply_glass(settings, scene)
     report["fronts"] = rig_fronts(settings, scene)
     report["hardware"] = apply_picker(scene)
+    report["feet"] = place_feet_and_pins(scene)
     return report
 
 

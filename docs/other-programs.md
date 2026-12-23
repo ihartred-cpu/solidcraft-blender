@@ -1,10 +1,10 @@
-# Cabinet Vision and PYTHA jobs
+# Cabinet Vision, PYTHA and Home Builder jobs
 
-Handoff was made for SolidCraft exports, but it can also read jobs from Cabinet Vision and PYTHA. It knows how each
+Handoff was made for SolidCraft exports, but it can also read jobs from Cabinet Vision, PYTHA and Home Builder. It knows how each
 program names its parts, so it can tell a door from a drawer front and find what moves with it. You don't
 need SolidCraft or its plugin for this.
 
-Start in an empty Blender file, with the Handoff and Quick Shots add-ons installed.
+Install the Handoff and Quick Shots add-ons first. For Cabinet Vision and PYTHA, start in an empty Blender file.
 
 ## Cabinet Vision
 
@@ -57,7 +57,31 @@ Start in an empty Blender file, with the Handoff and Quick Shots add-ons install
 **`.obj` files** work too, but they carry no materials, so there's no wood to pick. In Blender's OBJ import, turn
 on **Split by Group**, and set Scale to 0.0254 if the file is in inches, Forward to Y and Up to Z.
 
-## For both
+## Home Builder
+
+This part is new. It has been run on test cabinets and one real job with frameless cabinets, where the doors and
+drawers opened. Look the result over before you render.
+
+1. In Blender, open the file with your Home Builder 5 cabinets.
+2. Press N in the 3D view, open **Handoff** and press **All of it**. It copies the job into a new scene, named after
+   yours with *render* at the end, and takes you there. Your Home Builder scene isn't changed.
+3. Shoot the new scene with **Quick Shots**.
+
+To change a cabinet, go back to your own scene and edit it there. Then delete the *render* scene and press **All of
+it** again.
+
+**What it does**
+
+- Opens doors and drawers.
+- Adds hinges and runners from the hardware picker, because Home Builder doesn't draw any.
+- Keeps Home Builder's own woods, unless you pick others.
+
+**What doesn't work yet**
+
+- Flip-up doors stay shut.
+- Doors on face-frame cabinets get the hinge for frameless ones. No real face-frame job has been tried.
+
+## For Cabinet Vision and PYTHA
 
 - The job's own hinges, runners and handles stay as they are. The hardware picker doesn't swap them yet.
-- This was tested on real shop jobs, but only a few. If a part doesn't move, its name is the first thing to check.
+- These were tested on real shop jobs, but only a few. If a part doesn't move, its name is the first thing to check.

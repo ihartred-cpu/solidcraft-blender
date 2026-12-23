@@ -68,6 +68,26 @@ before any grading. The sweep and the tour were timed on the workbench:
 A tour runs 7 to 9 seconds. At 640 px its GIF is about 10 MB and the MP4 under 1 MB. At 480 px the GIF is about
 half that. Many chat apps limit the size of a file, so the MP4 is the easier one to post.
 
+### The same tour in 4K
+
+We also rendered the workbench tour as a wallpaper that loops: 26 seconds at 3840 x 2160, made overnight on the same
+RTX 3080. The MP4s are 86 MB and 98 MB:
+
+| | Pictures | Time, with the MP4 |
+|---|---|---|
+| 30 frames a second | 572 | about 1 h 55 min |
+| 60 frames a second | 1,143 | about 3 h 50 min |
+
+Each picture took about 12 seconds.
+
+There's no button for this in Quick Shots, where a sweep or tour stops at 960 px. A separate script ran the same tour with
+the same light and the same number of samples (48), and changed these things:
+
+- 4K at 30 or 60 frames a second
+- a slower camera, 26 seconds instead of 7 to 9
+- doors and drawers that ease in and out
+- colours graded with [Render Raw](pictures.md), a paid add-on
+
 If it's slow, check that Blender uses your graphics card: **Edit > Preferences > System > Cycles
 Render Devices**.
 

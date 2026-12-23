@@ -2,8 +2,8 @@
 
 The Handoff add-on finishes an imported kitchen: wood, detailed hardware, real glass, and
 doors and drawers that open. Woods and hardware are picked in the sidebar. The woods have their own guide:
-[Picking materials](materials.md). Jobs from Cabinet Vision and PYTHA have
-[one too](other-programs.md). This page covers the rest.
+[Picking materials](materials.md). Jobs from Cabinet Vision, PYTHA and
+Home Builder have [one too](other-programs.md). This page covers the rest.
 
 A file called `looks.json` is optional. It can list the wood, the glass and how far things open, so a shop
 can pass one setup around.
@@ -65,6 +65,16 @@ them all. The models are shared, so a big kitchen stays light.
 
 Simple hinges, plates, runners, bar pulls and round knobs are built in. **Make these my defaults** starts
 every new scene on what's picked now.
+
+### Casters, legs and shelf pins
+
+These go on by themselves, with nothing to pick:
+
+- **Casters** become a locking swivel caster. The wheel and fork are sized to the height under the cabinet, and
+  the 80 mm plate and its screws stay life size.
+- **Legs** become a black plastic adjustable leg, turned out to the right height. Front legs get a clip for the
+  toe kick. So far they've only been tried on test boxes.
+- **Shelf pins** are round 5 mm pins. They only go in holes with a loose shelf on them, so the spare holes stay empty.
 
 ### Pulls and knobs
 
@@ -141,6 +151,21 @@ The names to use are `HW hinge`, `HW hinge crank *`, `HW hinge plate`, `HW slide
 `rotate_deg`, `offset_mm`, `scale` and `units` line the model up, `"colors": "file"` keeps the maker's flat
 CAD colours, and `finish` changes single parts, such as `{"cap*": "brushed nickel"}`.
 
+A hinge's two levers can turn on their own. Name them as `lever1` and `lever2`, and give the four pins
+as `linkage`: millimetres in the hinge's frame (see above), `arm` the pins on the arm and `cup` the pins in
+the cup, lever 1 joining the first of each. Without `linkage` the add-on uses the built-in hinge's pins.
+
+```json
+"HW hinge": {
+  "file": "D:/CAD/hinge.dae", "fit": "origin", "rotate_deg": [0, 180, 0], "offset_mm": [-6.5, 38.5, 0],
+  "pick": ["cup-part*"],
+  "stay": {"pick": ["arm-part*", "cover-part*"]},
+  "lever1": {"pick": ["inner-lever*"]},
+  "lever2": {"pick": ["outer-lever*"]},
+  "linkage": {"arm": [[2.0, 4.2], [11.5, -4.1]], "cup": [[-13.4, -2.3], [-8.6, -6.9]]}
+}
+```
+
 ## Glass
 
 Woodwork's glass panes become real glass on their own. An aluminum door's insert picks its kind (satin,
@@ -158,7 +183,11 @@ time: closed, open, closed. Quick Shots uses that for its doors-open picture and
 ```
 
 - `drawer_open` is a share of the runner's length.
-- A rollout behind doors waits until they're open. Everything else opens together, so neighbours in a tight
-  corner can pass through each other.
+- A door moves the way a concealed hinge moves it: out and forward as it turns, not on one pin. The cup
+  and the levers go with it, and the levers turn on the arm.
+- A door stops before it reaches the next door or drawer, the space that one opens into, a filler or a
+  wall. The report says how far each such door opens.
+- A rollout behind doors waits until they're open. Everything else opens together. A door that would meet
+  something in front of it straight away (a blind corner's) still opens fully, and the report names it.
 - The return leaf of a corner cabinet's door swings with the first. It doesn't get a pull.
 - A door with no hinges, or a drawer with no runners, doesn't move.

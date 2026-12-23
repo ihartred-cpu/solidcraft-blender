@@ -3,7 +3,7 @@
 **Turn a SolidCraft cabinet design into finished pictures.** Export the design from SolidCraft, open it
 in Blender, and pick your wood and hardware. You get a set of rendered pictures with real wood grain,
 hinges and pulls, and doors that open, plus a short moving GIF. The Blender half also takes Cabinet Vision and
-PYTHA jobs.
+PYTHA jobs, and there's early support for Home Builder.
 
 ![A demo kitchen in teak with a marble counter](docs/images/hero.jpg)
 
@@ -14,9 +14,10 @@ PYTHA jobs.
 - **Real wood.** Puts wood on every board at life size, with the grain running the right way. Start with the
   built-in woods, or use your own photos and materials. With a photo, tick a box to match the grain across
   drawer stacks and door pairs.
-- **Hardware.** Adds hinges, drawer runners, pulls and knobs. Simple ones are built in, or use your own
-  models.
-- **Doors and drawers that open.** They swing and slide on their hinges and runners.
+- **Hardware.** Adds hinges, drawer runners, pulls, knobs, casters, adjustable legs and shelf pins. They're all
+  built in, and you can use your own hinge, runner and pull models.
+- **Doors and drawers that open.** Doors move out and around like they do on a real concealed hinge, and stop
+  before they hit something. Drawers slide on their runners.
 - **The photo studio.** Builds the room, sets the lights and exposure, and places the cameras.
 - **The pictures.** Renders the whole set in one go: front, left, right, from above, doors open, and
   close-ups of a handle, a drawer box and a cabinet's inside. Add a moving GIF if you want one.
@@ -55,6 +56,10 @@ Blender, press **All of it**, then set up your shots.
 | **PYTHA** `.glb` | Blender's own glTF import | Doors open on their LH or RH side, drawers open with their boxes and handles, and woods are picked from the material names | Only tried on base cabinets with Kitchen Wizard's group names. Grain always runs along a board's longest side |
 
 Both keep the hinges, runners and handles from the job. The hardware picker doesn't swap them yet.
+
+**Home Builder 5** support is new and has been run on one real job, with frameless cabinets. Press **All of it** in your Home
+Builder file, and it works on a copy, so your own scene stays as it is.
+
 [Steps and known gaps](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/other-programs.md)
 
 ## Install
@@ -65,7 +70,7 @@ PYTHA jobs you only need the two for Blender, plus the importer above for Cabine
 | Download | Where it goes |
 |---|---|
 | [SolidCraft plugin](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/solidcraft-plugin-blender-handoff-0.2.1.zip) | In SolidCraft, **Preferences > Plugins > Install plugin…**, then choose a folder for the exports |
-| [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff-0.8.0.zip) | Drag the zip into the Blender window |
+| [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff-0.10.0.zip) | Drag the zip into the Blender window |
 | [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots-0.3.1.zip) | Drag the zip into the Blender window |
 
 ## From design to pictures
@@ -105,7 +110,7 @@ press **All of it**. With nothing else added, you get this:
   and different woods for fronts and cabinets.
 - [Handoff](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/handoff.md): your own hardware models, glass, wood lists in a file, and what to do
   if the wood doesn't change.
-- [Cabinet Vision and PYTHA jobs](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/other-programs.md): how to import them, what works and what doesn't yet.
+- [Cabinet Vision, PYTHA and Home Builder jobs](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/other-programs.md): how to import them, what works and what doesn't yet.
 - [Quick Shots](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/quick-shots.md): every option, and how long renders take.
 - [How the pictures were made](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/pictures.md): the other tools and the hand edits.
 - [Working on the code](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/building.md): what's in each folder, and how to build it.
