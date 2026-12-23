@@ -26,9 +26,9 @@ PYTHA jobs, and there's early support for Home Builder.
 
 *The sweep.*
 
-![A tour of the workbench, zooming in on a drawer and the top's corner](docs/images/tour.gif)
+![A tour of the workbench, moving in on a drawer slide and the top's corner](docs/images/tour.webp)
 
-*The tour, which also zooms in on the details.*
+*A longer tour. Quick Shots makes one that zooms in on the details too, but this camera move was made by hand.*
 
 ## How the chain works
 
@@ -87,12 +87,13 @@ PYTHA jobs you only need the two for Blender, plus the importer above for Cabine
 | | |
 |---|---|
 | ![Front](docs/images/front.jpg) | ![Three-quarter left](docs/images/left.jpg) |
-| ![Inside a cabinet](docs/images/interior.jpg) | ![Doors and drawers open](docs/images/doors-open.jpg) |
-| ![A mobile workbench](docs/images/workbench-left.jpg) | ![A drawer box](docs/images/drawer-box.jpg) |
+| ![A door hinge, open](docs/images/interior.jpg) | ![Doors and drawers open](docs/images/doors-open.jpg) |
+| ![A drawer box](docs/images/drawer-box.jpg) | ![A LEGRABOX drawer](docs/images/legrabox.jpg) |
+| ![A mobile workbench](docs/images/workbench-left.jpg) | ![The workbench, open](docs/images/workbench.jpg) |
 
 Woodwork made the cabinets in both designs. On the kitchen, the fillers, sink skirt, rollout's scoop, toe kick
 and crown starter were drawn by hand, and so were the counter, sink, light rail and props in the top picture.
-[What was made by hand](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/pictures.md#what-was-made-by-hand)
+The LEGRABOX drawer began as a wood one, because Woodwork doesn't draw them. [What was made by hand](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/pictures.md#what-was-made-by-hand)
 
 ## Try it without SolidCraft
 

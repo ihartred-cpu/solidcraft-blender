@@ -6,14 +6,14 @@ exposure. Everything below was added on top. None of it is needed, and none of i
 
 | Added | What it did | Cost |
 |---|---|---|
-| [Render Raw](https://superhivemarket.com/products/render-raw) 1.3.4 | Graded every picture and both GIFs, except the plain examples | Paid |
+| [Render Raw](https://superhivemarket.com/products/render-raw) 1.3.4 | Graded every picture and both moving ones, except the plain examples | Paid |
 | [Lens Sim](https://superhivemarket.com/products/lens-sim) 4.1.0 | The camera for the README's top picture only: a 28 mm f/2.8 Leica Elmarit at f/5.6 | Paid, with a watermarked demo |
 | Teak, birch plywood, MDF and brushed aluminum materials | The kitchen's fronts and toe kick, and the whole workbench | From a personal Blender library |
 | Buff Linen (GS20M) decor photo, Salt collection by Saviola | The cabinet insides in the top picture | From the laminate's maker |
 | Cleaf Quercia S206 decor photo | The cabinet insides in the other kitchen pictures | From the laminate's maker |
-| [materialiq](https://superhivemarket.com/products/materialiq) | The marble on the counter and splash | Paid |
+| [materialiq](https://superhivemarket.com/products/materialiq) | The marble on the counter and splash, and the plywood's edge in the workbench tour | Paid |
 | [interniq](https://superhivemarket.com/products/interniq) | The faucet and the towels | Paid |
-| "Heavy duty swivel caster wheel" by Joachim Bornemann, from BlenderKit | The workbench's casters, reshaped to a common 4 in locking size | Free (CC0) |
+| "Heavy duty swivel caster wheel" by Joachim Bornemann, from BlenderKit | The workbench's casters, reshaped to a common 4 in locking size. In the workbench tour, only its metals, used on the hardware | Free (CC0) |
 | [Flow](https://polyspaace.com) material library, by Polyspaace | The concrete floor tiles, and in the top picture the dishes and the two outlets | Third-party library |
 
 The cabinets were drawn in [SolidCraft](https://github.com/tangency-labs/solidcraft) with the Woodwork
@@ -48,15 +48,24 @@ slightly lower exposure, a touch cooler white balance and a little clarity.
 - The light under the uppers, at 3500K as a daylight camera sees it.
 - The donuts, towels, dishes and outlets. The donuts were modelled for this picture.
 - One bright speck where two upper doors meet, painted out.
-- The camera, placed by eye. Quick Shots placed all the others, and some pictures were cropped.
+- The camera, placed by eye. The hinge and LEGRABOX close-ups were placed by eye too. Quick Shots placed all the
+  others, and some pictures were cropped.
 
 **In Blender, in the other pictures:**
 
 - The doors and drawers were set to open by different amounts, so nothing hits its neighbour.
 - The workbench's plain casters were swapped for the BlenderKit model, and its plywood edges got their
   layers.
+- The workbench tour's camera move and the order its drawers open in were set by hand, and so were its casters, bolts
+  and metal finishes. Quick Shots' own tour button makes a simpler move.
 - Strips the camera can't see keep the sun from shining through the hinge gaps onto the shelves.
 - The glass shelf's edge was given a soft green colour.
+- On the hinge close-up, two pin heads that sat just off the hinge were moved in. Handoff versions after 0.10.1 have them
+  in the right place.
+- For the LEGRABOX picture, one stack's wood drawer boxes were cut to LEGRABOX heights and their box fronts were removed,
+  because Woodwork doesn't draw LEGRABOX drawers. Handoff did the rest: it found the sides and put its own plain
+  LEGRABOX-style sides on them. They're not Blum's model. In a Cabinet Vision job the sides come from the job.
+  [More on LEGRABOX](other-programs.md#legrabox)
 
 The grain running on across the drawer stacks and door pairs is not a hand edit. That's Handoff's
 **Grain-matched fronts** option.
