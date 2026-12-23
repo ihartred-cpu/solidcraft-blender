@@ -3,7 +3,7 @@
   "id": "blender-handoff",
   "name": "Blender Handoff",
   "kind": "plugin",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "licence": "GPL-3.0",
   "min_app_version": "0.68.0",
   "summary": "Turn a cabinet design into finished pictures in Blender: real wood grain, hardware, doors that open, lights and cameras. Uses two free Blender add-ons.",
@@ -12,7 +12,7 @@
   "tags": ["woodworking", "cabinets", "kitchen", "blender", "rendering", "usd", "textures", "hardware"],
   "permissions": ["files:read", "files:write", "commands:file"],
   "files": [
-    { "asset": "solidcraft-plugin-blender-handoff-0.2.1.zip", "role": "package" },
+    { "asset": "solidcraft-plugin-blender-handoff-0.3.0.zip", "role": "package" },
     { "path": "docs/images/hero.jpg", "role": "image" },
     { "path": "docs/images/sweep.gif", "role": "image" },
     { "path": "docs/images/tour.gif", "role": "image" },

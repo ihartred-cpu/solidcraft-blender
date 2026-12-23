@@ -1,7 +1,7 @@
 {
   "id": "blender-handoff",
   "name": "Blender Handoff",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Wood textures with the grain along each board, then a .usdz that Blender opens with them on.",
   "capabilities": [
     "commands@0.2"
