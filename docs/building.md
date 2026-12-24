@@ -10,3 +10,7 @@ downloads/            what people install
 
 `python build.py` packs the add-ons into `downloads/`. Add `--plugin` to rebuild the SolidCraft plugin
 too ([what that needs](../solidcraft-plugin/README.md#build)).
+
+The zips in `downloads/` have no version in their names, so links to them keep working after an update.
+The ones with a version are there for the Workshop page, which still links to them. They can go once a new
+release has updated that page.

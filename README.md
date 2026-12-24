@@ -93,9 +93,9 @@ PYTHA jobs you only need the two for Blender, plus the importer above for Cabine
 
 | Download | Where it goes |
 |---|---|
-| [SolidCraft plugin](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/solidcraft-plugin-blender-handoff-0.3.0.zip) | In SolidCraft, **Preferences > Plugins > Install plugin…**, then choose a folder for the exports |
-| [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff-0.15.1.zip) | Drag the zip into the Blender window |
-| [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots-0.4.0.zip) | Drag the zip into the Blender window |
+| [SolidCraft plugin](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/solidcraft-plugin-blender-handoff.zip) | In SolidCraft, **Preferences > Plugins > Install plugin…**, then choose a folder for the exports |
+| [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff.zip) | Drag the zip into the Blender window |
+| [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots.zip) | Drag the zip into the Blender window |
 
 ## From design to pictures
 
