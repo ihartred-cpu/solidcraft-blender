@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "blender_handoff"
-version = "0.14.0"
+version = "0.15.1"
 name = "Blender Handoff"
 tagline = "Wood photos, hardware, glass and opening doors for SolidCraft"
 maintainer = "Nick (ihartred-cpu)"

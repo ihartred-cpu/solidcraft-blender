@@ -20,6 +20,7 @@ Install the Handoff and Quick Shots add-ons first. For Cabinet Vision and PYTHA,
 - Drawers and rollouts slide out with their boxes. [LEGRABOX](#legrabox) sides move with them, and a rollout behind doors waits
   until the doors are open.
 - Hinges, runners and LEGRABOX sides get metal finishes. Drill marks are hidden.
+- Hinges, plates and runners can be [swapped for your own](handoff.md#hardware).
 - Materials with a wood in their name, such as *WoodCherry*, get that wood.
 
 **What doesn't yet**

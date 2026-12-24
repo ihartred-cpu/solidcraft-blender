@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Blender Handoff",
     "author": "Blender Handoff",
-    "version": (0, 14, 0),
+    "version": (0, 15, 1),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Handoff",
     "description": "Finishes a SolidCraft .usdz from Blender Handoff: your wood photos with the grain SolidCraft chose, detailed hardware models, real glass, and doors and drawers that open",
@@ -2076,7 +2076,9 @@ def apply_picker(scene, overrides=None, kinds=None):
     frame = scene.frame_current
     if bpy.data.objects.get(CONTROL) is not None:
         scene.frame_set(scene.frame_start)  # fronts closed while parts are put on
+    job_hardware(scene)
     report = {"hardware": swap_hardware({"hardware": table}, base, scene)}
+    job_hardware_show(scene)
     if kinds is None or {"legrabox", "under"} & set(kinds):
         report["legrabox"] = place_legrabox(scene, table.get("legrabox"), base)
     if kinds is None or {"pull", "knob"} & set(kinds):
@@ -2203,7 +2205,8 @@ def is_glass(obj):
     name = _base_name(obj.name)
     if name.endswith("_glass") or name.endswith(" glass"):
         return True
-    return any(s.material and _base_name(s.material.name).split("_")[0].lower() == "glass"
+    # "glass" as a word of its own, as Cabinet Vision writes it ("Clear Glass"), not "fiberglass"
+    return any(s.material and re.search(r"(^|[^a-z])glass($|[^a-z])", _base_name(s.material.name).lower())
                for s in obj.material_slots)
 
 
@@ -2211,6 +2214,13 @@ def glass_kind(obj, default):
     name = _base_name(obj.name)
     for insert, kind in INSERT_KIND.items():
         if name.endswith(f"_{insert}_glass"):
+            return kind
+    # another program says it in the material's name instead
+    said = " ".join(_base_name(s.material.name).lower() for s in obj.material_slots
+                    if s.material and not s.material.name.startswith("Handoff glass"))
+    for word, kind in (("frost", "frosted"), ("satin", "frosted"), ("bronze", "bronze"), ("gr[ae]y", "grey"),
+                       ("reed", "reeded"), ("low.?iron", "low_iron")):
+        if re.search(word, said):
             return kind
     return default
 
@@ -2953,6 +2963,54 @@ def _marker(scene, name, coll, origin, out, length=None, own=True):
     return o
 
 
+def _job_marker(scene, name, coll, frame, kind, parts):
+    """Where one piece of the job's own hardware sits: ticking its kind under "Replace the job's"
+    hides `parts` and puts your pick there."""
+    o = bpy.data.objects.new(name, None)
+    coll.objects.link(o)
+    o.empty_display_size = 0.02
+    o.matrix_world = frame
+    o["handoff_detail"] = True  # until ticked, the job's own stays
+    o["handoff_source_marker"] = True
+    o["handoff_job_kind"] = kind
+    o["handoff_job_parts"] = json.dumps([p.name for p in parts])
+    return o
+
+
+def _nearest_part(objs, point, reach=0.1):
+    mid = lambda o: sum(_wbox([o]), Vector()) / 2
+    best = min(objs, key=lambda o: (mid(o) - point).length, default=None)
+    return best if best is not None and (mid(best) - point).length < reach else None
+
+
+def job_hardware(scene):
+    """Before a swap: frees the job markers whose kind is ticked, and puts the job's own part
+    back for the others."""
+    replace = scene.handoff_replace
+    for o in [o for o in scene.objects if o.get("handoff_job_kind")]:
+        if o["handoff_job_kind"] in replace:
+            if "handoff_detail" in o:
+                del o["handoff_detail"]
+            continue
+        for name in [o.name + " model"] + [f"{o.name} {part}" for part in PARTS]:
+            added = bpy.data.objects.get(name)
+            if added is not None:
+                bpy.data.objects.remove(added, do_unlink=True)
+        o["handoff_detail"] = True
+        o.hide_render = o.hide_viewport = False
+
+
+def job_hardware_show(scene):
+    """After a swap: the job's own part is hidden only where a model went on in its place."""
+    for o in [o for o in scene.objects if o.get("handoff_job_kind")]:
+        covered = not o.get("handoff_detail") and bpy.data.objects.get(o.name + " model") is not None \
+            and o.hide_render
+        for name in json.loads(o["handoff_job_parts"]):
+            part = bpy.data.objects.get(name)
+            if part is not None:
+                part.hide_render = part.hide_viewport = covered
+
+
 def prepare_source(scene, key=None):
     """Groups another program's doors and drawers like a SolidCraft export. Returns a report;
     running it again does nothing new."""
@@ -3102,6 +3160,14 @@ def prepare_source(scene, key=None):
                     out[deep] = 1.0 if sum(_wbox([f]), Vector())[deep] / 2 > mid else -1.0
                 else:
                     out[deep] = -1.0
+        if not best:
+            # a rollout's own front brackets ride with it too
+            for o in fixings:
+                a, b = _wbox([o])
+                c = (a + b) / 2
+                if o.name not in used and o not in members and blo[wide] - 0.005 <= c[wide] <= bhi[wide] + 0.005 \
+                        and blo.z - 0.02 <= c.z <= bhi.z + 0.01 and blo[deep] - 0.03 <= c[deep] <= bhi[deep] + 0.03:
+                    members.append(o)
         n_drawer += 1
         flo, fhi = _wbox(members)
         centre = (flo + fhi) / 2
@@ -3112,6 +3178,41 @@ def prepare_source(scene, key=None):
         front_end.z = blo.z
         m = _marker(scene, f"HW_slide_under_{length}_mm_{n_drawer}", coll, front_end, out)
         _reparent(m, g)
+        # one more a side, where the job draws its own runner, for your pick to replace it
+        mid = (blo[wide] + bhi[wide]) / 2
+        near = []
+        for o in runners:
+            a, b = _wbox([o])
+            if _overlap(a[deep], b[deep], blo[deep], bhi[deep]) > 0.1 and _overlap(a.z, b.z, blo.z - 0.03, bhi.z) > 0 \
+                    and _overlap(a[wide], b[wide], blo[wide] - 0.06, bhi[wide] + 0.06) > 0 \
+                    and b[wide] - a[wide] < 0.1:
+                near.append(o)
+        for i, sign in enumerate((-1, 1), 1):
+            side = [o for o in near if ((sum(_wbox([o]), Vector()) / 2)[wide] - mid) * sign > 0]
+            if not side:
+                continue
+            # only this drawer's: nearest in height to its bottom, then nearest the box's side and
+            # whatever touches that (the next cabinet's runner is a side panel away)
+            low = min(abs(_wbox([o])[0].z - blo.z) for o in side)
+            side = [o for o in side if abs(_wbox([o])[0].z - blo.z) <= low + 0.02]
+            edge = (bhi if sign > 0 else blo)[wide]
+            first = min(side, key=lambda o: abs((sum(_wbox([o]), Vector()) / 2)[wide] - edge))
+            mine = [first]
+            a, b = _wbox(mine)
+            for o in sorted(side, key=lambda o: abs((sum(_wbox([o]), Vector()) / 2)[wide] - edge)):
+                c, d = _wbox([o])
+                if o is not first and _overlap(a[wide], b[wide], c[wide], d[wide]) > -0.004:
+                    mine.append(o)
+                    a, b = _wbox(mine)
+            side = mine
+            a, b = _wbox(side)
+            at = Vector(front_end)
+            # a model's cabinet side is 6 mm out from its middle
+            at[wide] = (b[wide] if sign > 0 else a[wide]) - sign * 0.006
+            mk = _job_marker(scene, f"HW_slide_under_{length}_mm_{n_drawer * 100 + i}", coll,
+                             _frame(at, -out, Vector((0, 0, 1))), "under", side)
+            _reparent(mk, g)
+            report["job_runners"] = report.get("job_runners", 0) + 1
         report["drawers" if best else "rollouts"] += 1
 
     # doors: every other front, with the hinge cups in it
@@ -3138,10 +3239,29 @@ def prepare_source(scene, key=None):
         out[thin] = sign
         n_door += 1
         g = group(f"{table['label']} Door {n_door}", [f] + mine, (a + b) / 2)
+        arms = [s for s in stays if _base_name(s.name) == "_HGARM"]
+        plates = [s for s in stays if _base_name(s.name) == "_HPPNL"]
+        along = 1 - thin
         for i, c in enumerate(sorted(mine, key=lambda o: _wbox([o])[0].z)):
             ca, cb = _wbox([c])
-            mk = _marker(scene, f"HW_hinge_{n_door * 10 + i}", coll, (ca + cb) / 2, out)
+            cup = (ca + cb) / 2
+            inboard = Vector((0, 0, 0))
+            inboard[along] = 1.0 if (a[along] + b[along]) / 2 > cup[along] else -1.0
+            origin = Vector(cup)
+            origin[thin] = a[thin] if sign > 0 else b[thin]  # on the door's back face
+            frame = _frame(origin, -out, inboard.cross(-out))  # x inboard, y into the cabinet
+            arm = _nearest_part(arms, cup)
+            mk = _job_marker(scene, f"HW_hinge_{n_door * 10 + i}", coll, frame, "hinge",
+                             [c] + ([arm] if arm else []))
             _reparent(mk, g)
+            plate = _nearest_part(plates, cup)
+            if plate is None:
+                continue
+            pa, pb = _wbox([plate])
+            at = (pa + pb) / 2
+            at[along] = (pa if inboard[along] > 0 else pb)[along]  # against the side panel
+            _job_marker(scene, f"HW_hinge_plate_{n_door * 10 + i}", coll,
+                        _frame(at, inboard, Vector((0, 0, 1))), "plate", [plate])
         report["doors"] += 1
     report["fronts_left"] = sum(1 for f in fronts if f.name not in used)
     return report
@@ -5150,7 +5270,7 @@ def _spot_kind(obj):
     if obj.get("handoff_pull"):
         return "knob" if " knob " in obj.name else "pull"
     key = stand_in(obj)
-    if key is None or obj.get("handoff_detail"):
+    if key is None or obj.get("handoff_detail") and not obj.get("handoff_job_kind"):
         return None
     kind = kind_of(key)
     if kind == "runner":
@@ -5170,7 +5290,11 @@ def nearest_spot(scene, parts, kind=None):
         if got is None or (kind and got != kind):
             continue
         world = _world_of(o)
-        if got.startswith(("under", "runner")):  # long: measure to the box, not to its origin
+        theirs = [p for p in map(bpy.data.objects.get, json.loads(o.get("handoff_job_parts", "[]"))) if p]
+        if theirs and got == "under":  # the job's runner says how far it runs
+            lo, hi = _wbox(theirs)
+            near = Vector([min(max(centre[i], lo[i]), hi[i]) for i in range(3)])
+        elif got.startswith(("under", "runner")):  # long: measure to the box, not to its origin
             lo, hi = _local_box(o)
             at = world.inverted_safe() @ centre
             near = world @ Vector([min(max(at[i], lo[i]), hi[i]) for i in range(3)])
@@ -5292,6 +5416,8 @@ def save_own_part(scene, objects, kind, name, stays=False):
         aside.objects.link(o)
         o.hide_render = o.hide_viewport = True
     setattr(scene.handoff_pick, main, "lib:" + name)
+    if spot.get("handoff_job_kind"):
+        scene.handoff_replace = set(scene.handoff_replace) | {spot["handoff_job_kind"]}
     apply_picker(scene, kinds={main})
     return f'"{name}" is your {label} now, saved in {folder}'
 
@@ -5301,7 +5427,7 @@ _OWN_GUESS = []
 
 class HANDOFF_OT_own_part(bpy.types.Operator):
     bl_idname = "handoff.own_part"
-    bl_label = "Use my selected part"
+    bl_label = "Add my part to the library"
     bl_description = ("Put your part where one belongs, select it and press this: it is saved to your "
                       "hardware folder and used everywhere")
     bl_options = {"REGISTER", "UNDO"}
@@ -7242,11 +7368,6 @@ class HANDOFF_PT_panel(bpy.types.Panel):
         if bpy.data.objects.get(SECTION) is not None:
             col.operator(HANDOFF_OT_sweep_section.bl_idname, icon="ANIM")
             col.operator(HANDOFF_OT_remove_section.bl_idname, icon="X")
-        col.separator()
-        col.label(text="Selected drawer")
-        row = col.row(align=True)
-        row.operator(HANDOFF_OT_add_outlet.bl_idname, text="Add outlet", icon="PLUGIN")
-        row.operator(HANDOFF_OT_remove_outlet.bl_idname, text="Remove outlet")
 
 
 class HANDOFF_PT_hardware(bpy.types.Panel):
@@ -7259,14 +7380,47 @@ class HANDOFF_PT_hardware(bpy.types.Panel):
     def draw(self, context):
         pick = context.scene.handoff_pick
         col = self.layout.column()
+        here = _kinds_here(context.scene)
         for kind, label, _ in KINDS:
+            if here and kind not in here:
+                continue
             row = col.row(align=True)
             row.prop(pick, kind, text=label)
             if getattr(pick, kind).startswith("lib:"):
                 row.operator(HANDOFF_OT_delete_choice.bl_idname, text="", icon="X").kind = kind
-        col.prop(pick, "pulls_where")
+        if any(o.get("handoff_job_kind") for o in context.scene.objects):
+            col.label(text="Replace the job's own")
+            col.row(align=True).prop(context.scene, "handoff_replace")
         col.operator(HANDOFF_OT_own_part.bl_idname, icon="EYEDROPPER")
         col.operator(HANDOFF_OT_hardware.bl_idname, icon="MODIFIER")
+        col.separator()
+        col.label(text="Outlet in the selected drawer")
+        row = col.row(align=True)
+        row.operator(HANDOFF_OT_add_outlet.bl_idname, text="Add", icon="PLUGIN")
+        row.operator(HANDOFF_OT_remove_outlet.bl_idname, text="Remove")
+
+
+def _kinds_here(scene):
+    """The dropdowns this job has a use for (none found yet: all of them)."""
+    found = {kind_of(k) for k in map(stand_in, scene.objects) if k}
+    if not found:
+        return found
+    if any("legrabox" in o.name.lower() for o in scene.objects):
+        found.add("legrabox")
+    return found | {"pull", "knob"}  # these go on from the screw holes
+
+
+class HANDOFF_PT_more(bpy.types.Panel):
+    bl_label = "More"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Handoff"
+    bl_parent_id = "HANDOFF_PT_hardware"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(context.scene.handoff_pick, "pulls_where")
         col.operator(HANDOFF_OT_make_default.bl_idname, icon="PINNED")
         settings, _ = _looks_settings(context.scene)
         if settings.get("hardware"):
@@ -7278,7 +7432,7 @@ class HANDOFF_PT_new(bpy.types.Panel):
     bl_space_type = "VIEW_3D"
     bl_region_type = "UI"
     bl_category = "Handoff"
-    bl_parent_id = "HANDOFF_PT_panel"
+    bl_parent_id = "HANDOFF_PT_more"
     bl_options = {"DEFAULT_CLOSED"}
 
     def draw(self, context):
@@ -7312,7 +7466,7 @@ class HANDOFF_PT_new(bpy.types.Panel):
         row.operator(HANDOFF_OT_save_draft.bl_idname, icon="FILE_TICK")
 
 
-PANELS = (HANDOFF_PT_panel, HANDOFF_PT_materials, HANDOFF_PT_hardware, HANDOFF_PT_new)
+PANELS = (HANDOFF_PT_panel, HANDOFF_PT_materials, HANDOFF_PT_hardware, HANDOFF_PT_more, HANDOFF_PT_new)
 
 
 def register():
@@ -7328,6 +7482,11 @@ def register():
         name="With", type=bpy.types.Material, poll=lambda self, m: not m.get("handoff_edge"))
     bpy.types.Scene.handoff_looks_path = bpy.props.StringProperty(
         name="looks.json", subtype="FILE_PATH", default="")
+    bpy.types.Scene.handoff_replace = bpy.props.EnumProperty(
+        name="Replace the job's own", options={"ENUM_FLAG"}, default=set(),
+        description="Hide the program's own hardware and put your picks there (press Put the hardware on)",
+        items=[("hinge", "Hinges", "Cups and arms", 1), ("plate", "Plates", "Hinge plates", 2),
+               ("under", "Runners", "Each side's drawer runner", 4)])
     bpy.types.Scene.handoff_match = bpy.props.BoolProperty(
         name="Grain-matched fronts", default=False,
         description="Run the wood on across fronts that would be cut from one sheet: down a drawer stack, across a "
@@ -7344,6 +7503,7 @@ def unregister():
     del bpy.types.Scene.handoff_draft
     del bpy.types.Scene.handoff_pick
     del bpy.types.Scene.handoff_match
+    del bpy.types.Scene.handoff_replace
     del bpy.types.Scene.handoff_looks_path
     del bpy.types.Scene.handoff_mat_set
     del bpy.types.Scene.handoff_swap_from

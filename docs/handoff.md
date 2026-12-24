@@ -64,8 +64,12 @@ panel, then press **Put the hardware on** (or **All of it**). Change a dropdown 
 them all. The models are shared, so a big kitchen stays light.
 
 Simple hinges, plates, runners, bar pulls and round knobs are built in. An undermount runner shows the profile
-screwed to the cabinet's side, laid out to common Blum sizes. **Make these my defaults** starts
-every new scene on what's picked now.
+screwed to the cabinet's side, laid out to common Blum sizes. The panel lists the kinds the job has a use for.
+**Make these my defaults**, under **More**, starts every new scene on what's picked now.
+
+A Cabinet Vision job draws its own hardware, and it stays unless you say otherwise. Tick **Hinges**, **Plates**
+or **Runners** under **Replace the job's own**, then press **Put the hardware on**. For now the new hinge cup
+doesn't sit exactly on the boring, and a pulled-out drawer doesn't look joined to its runner.
 
 ### Casters, legs and shelf pins
 
@@ -80,7 +84,7 @@ These go on by themselves, with nothing to pick:
 ### Pulls and knobs
 
 Woodwork exports the handle holes but no handles. The add-on finds the holes: two get a pull, stretched to
-fit, and one gets a knob. **Pulls on** decides the rest:
+fit, and one gets a knob. **Pulls on**, under **More**, decides the rest:
 
 | Choice | What gets one |
 |---|---|
@@ -93,17 +97,18 @@ leaf never gets one.
 
 ### Using a part you've put in the scene
 
-The quickest way to use your own hardware. Press **Put the hardware on** first, so there are hinges and pulls to aim at.
+The quickest way to use your own hardware. Press **Put the hardware on** first, so there are hinges and pulls to aim at. On a Cabinet Vision job,
+adding your part also ticks that kind under **Replace the job's own**.
 
 1. Bring your part into the Blender file, and put it where one belongs, right over the hinge, plate, runner, pull or
    knob that's there.
-2. Select it and press **Use my selected part** under **Hardware**.
+2. Select it and press **Add my part to the library** under **Hardware**.
 3. Check what it is and name it. For a hinge or an undermount runner, say whether it **rides with the door or drawer**
    or **stays on the cabinet**. To use both halves, add them one after the other under the same name.
 
 It goes on every matching spot, and is saved to your [hardware folder](#where-your-choices-are-kept), so it's in the
 dropdown on later jobs. Your original is hidden in a collection called *Handoff set aside*. A runner isn't stretched to
-other lengths. LEGRABOX sides, pocket slides and sliding gear are added with **Line up a new model**, below.
+other lengths. LEGRABOX sides, pocket slides and sliding gear are added with **Line up a new model**, under **More**.
 
 ### Adding your own model
 
@@ -111,7 +116,7 @@ For a real hinge or runner, download the part from its maker and keep it on your
 don't generally let you pass their CAD on, so don't add it to a copy of this project.
 [hardware-demo.blend](../examples/hardware-demo.blend) has plain home-made parts to practise on.
 
-1. Open **Line up a new model**, choose what it's **For**, and pick the **File**. It reads `.dae`, `.glb`,
+1. Open **Line up a new model** under **Hardware** > **More**, choose what it's **For**, and pick the **File**. It reads `.dae`, `.glb`,
    `.fbx`, `.obj`, `.stl`, `.usd` and `.blend`. For a `.blend`, also name the **Collection** to
    use. **Look at a hardware file** opens it by itself and lists its parts.
 2. Fill in which **Parts** move with the front, which **Stay on the cabinet**, and which **Run out half
@@ -145,7 +150,7 @@ drive. Without one they go in Blender's own user folder. Updating the add-on doe
 ### Hardware in looks.json
 
 A job's `looks.json` can name its hardware too. It then shows up in the dropdowns as **As in looks.json**
-and is used first. **Keep looks.json's hardware as choices** saves it for other jobs.
+and is used first. **Keep looks.json's hardware as choices**, under **More**, saves it for other jobs.
 
 ```json
 "hardware": {
@@ -183,9 +188,10 @@ the cup, lever 1 joining the first of each. Without `linkage` the add-on uses th
 
 ## Drawer outlet
 
-Select any part of a drawer that opens and press **Add outlet** under **Selected drawer**. A charging outlet goes on the
+Select any part of a drawer that opens and press **Add** under **Outlet in the selected drawer** in the
+**Hardware** panel. A charging outlet goes on the
 back of the box, and its cord arm unfolds as the drawer runs. Pick **White**, **Black** or **Stainless** in the box that
-appears at the bottom left of the view. **Remove outlet** takes it out.
+appears at the bottom left of the view. **Remove** takes it out.
 
 It's our own simple model at the sizes of a slim in-drawer outlet (cover 182 x 64 x 7.5 mm, box 49 mm deep). It warns
 you when the drawer box is too narrow or low for it, has less than 2 in behind it, or the cabinet is over 24 in deep.
