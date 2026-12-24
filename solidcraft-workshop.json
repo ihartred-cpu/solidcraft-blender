@@ -16,6 +16,7 @@
     { "path": "docs/images/hero.jpg", "role": "image" },
     { "path": "docs/images/sweep.gif", "role": "image" },
     { "path": "docs/images/tour.webp", "role": "image" },
+    { "path": "docs/images/motions.jpg", "role": "image" },
     { "path": "docs/images/workbench-left.jpg", "role": "image" },
     { "path": "docs/images/doors-open.jpg", "role": "image" },
     { "path": "docs/images/front.jpg", "role": "image" },

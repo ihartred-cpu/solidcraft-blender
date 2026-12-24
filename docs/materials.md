@@ -13,6 +13,18 @@ That's all. The add-on lists the design's materials and picks a ready-made look 
 
 **All of it** does the same on a fresh import, along with hardware, glass and the opening fronts.
 
+## Swapping in your own material
+
+For a material from an asset library or your own file.
+
+1. Press **Find materials in the design** first (or **All of it**), so the add-on knows what each board had.
+2. Drag your material onto a door. The **Swap a material** box offers **Use it on all fronts**, or on every board that
+   had the same material as that door.
+
+Or pick it under **With** (the eyedropper takes it from the part you last clicked), then press **Fronts**, **Drawer
+boxes** or **Cabinets**. **Or replace** swaps one material for it everywhere. The swap stays when you press **All of it**
+again. The add-on doesn't change how the material is mapped, so check which way a wood's grain runs.
+
 ## Worked example: birch carcass, walnut fronts, maple drawer boxes
 
 1. Press **Find materials in the design**. The list shows one row per material, with how many boards use it, for example "Birch plywood · 95 boards · Ready-made".

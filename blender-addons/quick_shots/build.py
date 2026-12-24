@@ -265,18 +265,84 @@ def span(part, axis):
     return float(d.min()), float(d.max())
 
 
-def drawer_target(stage, closed, opened, distance):
-    """(point, direction to the camera, distance) for the box of an open drawer, or None. The camera stands
-    over the open drawer and looks down into it, so the picture shows the bottom, the sides and the front's
-    top edge. `distance` is the one that shows half a metre side to side; a wide box gets more."""
-    metre, up = stage.metre, np.array((0.0, 0.0, 1.0))
-    aspect = SHAPES[stage.s.shape]
-    found = []
-    drawers = [m for m in subject.opening(closed, opened, metre) if m.slides]
-    for m in drawers:
+class DrawerBox:
+    """A drawer that has slid open: its front, its box and the way out."""
+
+    def __init__(self, move, sides, across, out):
+        up = np.array((0.0, 0.0, 1.0))
+        self.out, self.across = Vector(out), Vector(across)
+        self.front, self.rise = span(move.closed, across), span(move.closed, up)
+        self.left, self.right = sides[0][1][1], sides[-1][1][0]  # the inside faces
+        self.outer = sides[0][1][0], sides[-1][1][1]
+        self.wide = self.outer[1] - self.outer[0]
+        self.depth, h = sides[0][2], sides[0][3]
+        self.low, self.tall = h[0], h[1] - h[0]
+        self.travel = float(np.linalg.norm(move.shift))
+        self.reach = min(self.depth[1] - self.depth[0], self.travel)  # how much of the box is out
+        self.back = self.depth[1] - self.travel  # the box's front end when shut
+        self.waits, self.slides, self.share, self.reach_share, self.rank = False, [], 1.0, 1.0, 0
+
+    def holds(self, p, spare):
+        """Does `p` belong with this drawer, seen from the front?"""
+        return (self.front[0] - spare < p.dot(self.across) < self.front[1] + spare
+                and self.rise[0] - spare / 2 < p.z < self.rise[1] + spare / 2)
+
+    def over(self, other):
+        """Is it in the same stack as `other`?"""
+        a, b = self.front, other.front
+        return (self.out.dot(other.out) > 0.99 and abs(self.back - other.back) < 0.3 * (a[1] - a[0])
+                and min(a[1], b[1]) - max(a[0], b[0]) > 0.6 * min(a[1] - a[0], b[1] - b[0]))
+
+    def side(self, hand):
+        """The foot of the box's outer face on that side, at the cabinet's front."""
+        return self.across * self.outer[1 if hand > 0 else 0] + self.out * self.back
+
+    def settle(self, stack, shut, stage):
+        """Its place in the stack, how far it comes out for the camera, and what stands above it."""
+        self.rank = sum(c.over(self) and c.low < self.low for c in stack)
+        long = self.depth[1] - self.depth[0]
+        if self.slides:  # one that is only part way out, to make steps, may go further
+            self.reach_share = min(max(1.0, 0.85 * long / self.travel), 2.5)
+            self.reach = min(long, self.travel * self.reach_share)
+        self.shut = shut
+
+    def edge(self, hand, stage):
+        """The front edge of the top above this drawer, at its corner when that's near."""
+        metre, across, out = stage.metre, np.array(self.across), np.array(self.out)
+        x = self.outer[1 if hand > 0 else 0]
+        best = (self.rise[1], self.back, x)
+        for p in self.shut:
+            a, d, z = span(p, across), span(p, out), span(p, np.array((0.0, 0.0, 1.0)))
+            if (a[0] - 0.03 * metre < x < a[1] + 0.03 * metre and abs(d[1] - self.back) < 0.12 * metre
+                    and best[0] < z[1] < self.rise[1] + 0.25 * metre):
+                end = a[1] if hand > 0 else a[0]
+                best = (z[1], d[1], end if abs(end - x) < 0.3 * metre else x)
+        return self.across * (best[2] - hand * 0.03 * metre) + self.out * (best[1] - 0.03 * metre) \
+            + Vector((0, 0, best[0] - 0.03 * metre))
+
+    def appeal(self, stage, view):
+        """Which drawer to visit: a deep, wide one at a height people look into, near the end of the run."""
+        middle = self.across * sum(self.outer) / 2 + self.out * self.back
+        off = abs((middle - stage.mid).dot(self.across)) / stage.radius
+        return ((self.reach + 0.5 * min(self.wide, 0.9 * stage.metre)) / stage.metre + 0.4 * off
+                + 0.8 * self.out.dot(direction(view)) - 1.5 * max(0.0, (self.low - stage.floor) / stage.metre - 1.1)
+                - max(0.0, 0.35 - (self.low - stage.floor) / stage.metre))
+
+    def hands(self, stage, view):
+        """The sides to see it from, the one nearer the end of the run first."""
+        middle = self.across * sum(self.outer) / 2
+        first = 1 if (middle - Vector(stage.mid)).dot(self.across) >= 0 else -1
+        return first, -first
+
+
+def drawer_boxes(closed, opened, metre):
+    """The drawers that slide open and have a box behind their front."""
+    up, boxes = np.array((0.0, 0.0, 1.0)), []
+    for m in subject.opening(closed, opened, metre):
+        if not m.slides or abs(m.shift[2]) > 0.05 * np.linalg.norm(m.shift):
+            continue
         out = m.shift / np.linalg.norm(m.shift)
         across = np.cross(up, out)
-        angle = math.atan2(out[1], out[0])
         f_lo, f_hi = span(m.closed, across)
         z_lo, z_hi = span(m.closed, up)
         # the sides of the box: they slide along with the front and stand behind it
@@ -288,12 +354,23 @@ def drawer_target(stage, closed, opened, distance):
             if (w[1] - w[0] < 0.03 * metre and d[1] - d[0] > 0.2 * metre and h[1] - h[0] > 0.05 * metre
                     and f_lo < sum(w) / 2 < f_hi and z_lo < sum(h) / 2 < z_hi):
                 sides.append((sum(w) / 2, w, d, h))
-        if len(sides) < 2:
-            continue
-        sides.sort(key=lambda s: s[0])
-        left, right = sides[0][1][1], sides[-1][1][0]  # the inside faces
-        d, h = sides[0][2], sides[0][3]
-        reach = min(d[1] - d[0], float(np.linalg.norm(m.shift)))  # how much of the box is out
+        if len(sides) >= 2:
+            boxes.append(DrawerBox(m, sorted(sides, key=lambda s: s[0]), across, out))
+    return boxes
+
+
+def drawer_target(stage, closed, opened, distance):
+    """(point, direction to the camera, distance) for the box of an open drawer, or None. The camera stands
+    over the open drawer and looks down into it, so the picture shows the bottom, the sides and the front's
+    top edge. `distance` is the one that shows half a metre side to side; a wide box gets more."""
+    metre, up = stage.metre, np.array((0.0, 0.0, 1.0))
+    aspect = SHAPES[stage.s.shape]
+    found = []
+    drawers = [m for m in subject.opening(closed, opened, metre) if m.slides]
+    for box in drawer_boxes(closed, opened, metre):
+        out, across, angle = np.array(box.out), np.array(box.across), math.atan2(box.out.y, box.out.x)
+        (f_lo, f_hi), (z_lo, z_hi) = box.front, box.rise
+        left, right, d, h, reach = box.left, box.right, box.depth, (box.low, box.low + box.tall), box.reach
 
         def at(a, b, z):
             return across * (left + (right - left) * a) + out * (d[1] - reach * b) + up * (h[0] + (h[1] - h[0]) * z)

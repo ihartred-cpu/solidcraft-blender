@@ -6,7 +6,7 @@ exposure. Everything below was added on top. None of it is needed, and none of i
 
 | Added | What it did | Cost |
 |---|---|---|
-| [Render Raw](https://superhivemarket.com/products/render-raw) 1.3.4 | Graded every picture and both moving ones, except the plain examples | Paid |
+| [Render Raw](https://superhivemarket.com/products/render-raw) 1.3.4 | Graded every picture and both moving ones, except the plain examples and the nine motions | Paid |
 | [Lens Sim](https://superhivemarket.com/products/lens-sim) 4.1.0 | The camera for the README's top picture only: a 28 mm f/2.8 Leica Elmarit at f/5.6 | Paid, with a watermarked demo |
 | Teak, birch plywood, MDF and brushed aluminum materials | The kitchen's fronts and toe kick, and the whole workbench | From a personal Blender library |
 | Buff Linen (GS20M) decor photo, Salt collection by Saviola | The cabinet insides in the top picture | From the laminate's maker |
@@ -57,9 +57,11 @@ slightly lower exposure, a touch cooler white balance and a little clarity.
 - The workbench's plain casters were swapped for the BlenderKit model, and its plywood edges got their
   layers.
 - The workbench tour's camera move and the order its drawers open in were set by hand, and so were its casters, bolts
-  and metal finishes. Quick Shots' own tour button makes a simpler move.
+  and metal finishes. Quick Shots' tour button was then rebuilt to make the same kind of move on any cabinets.
 - Strips the camera can't see keep the sun from shining through the hinge gaps onto the shelves.
 - The glass shelf's edge was given a soft green colour.
+- The nine motions were shot on plain test boxes made by a script, with nothing else added: Handoff's own hardware and
+  built-in oak, Quick Shots' studio, and no grading. The names were written on afterwards.
 - On the hinge close-up, two pin heads that sat just off the hinge were moved in. Handoff versions after 0.10.1 have them
   in the right place.
 - For the LEGRABOX picture, one stack's wood drawer boxes were cut to LEGRABOX heights and their box fronts were removed,

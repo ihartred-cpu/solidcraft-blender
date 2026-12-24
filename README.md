@@ -18,9 +18,19 @@ PYTHA jobs, and there's early support for Home Builder.
   built in, and you can use your own hinge, runner and pull models.
 - **Doors and drawers that open.** Doors move out and around like they do on a real concealed hinge, and stop
   before they hit something. Drawers slide on their runners.
+- **Other ways to open.** Select a panel and press a button to make it a pocket door, a lift-up, a sliding door or a
+  pull-out, with its hardware. [See them all](#more-ways-to-open).
+- **Swap materials by dragging.** Drag a material onto a door and put it on all the fronts in one click, or pick it
+  and press Fronts, Drawer boxes or Cabinets.
+- **Your own part as hardware.** Put your hinge or pull where one belongs, select it, and it's used everywhere and
+  saved for later jobs.
+- **A drawer outlet.** Adds a charging outlet to a drawer, with a cord arm that moves with it.
+- **Section cut.** Slices away the front, side or top, boards and hardware alike, and can animate the cut.
+  [How it looks](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/handoff.md#section-cut)
+- **A collision check.** Runs every front through its travel and lists what hits what.
 - **The photo studio.** Builds the room, sets the lights and exposure, and places the cameras.
 - **The pictures.** Renders the whole set in one go: front, left, right, from above, doors open, and
-  close-ups of a handle, a drawer box and a cabinet's inside. Add a moving GIF if you want one.
+  close-ups of a handle, a drawer box and a cabinet's inside. Add a moving GIF if you want one: a short sweep, or a longer tour.
 
 ![A camera sweep while the doors and drawers open](docs/images/sweep.gif)
 
@@ -28,7 +38,20 @@ PYTHA jobs, and there's early support for Home Builder.
 
 ![A tour of the workbench, moving in on a drawer slide and the top's corner](docs/images/tour.webp)
 
-*A longer tour. Quick Shots makes one that zooms in on the details too, but this camera move was made by hand.*
+*The tour. This one was filmed by hand on the workbench. Quick Shots now makes the same kind of move on your own
+cabinets: round them while they open, in to a drawer, up over its side, on to the edge of the top and back.*
+
+## More ways to open
+
+Handoff opens the doors and drawers it recognises by itself. For the rest, select the panel, press a button in the
+**Handoff** tab, and it gets the motion and the hardware:
+
+![Nine motions: pocket door, sliding doors, trash pull-out, four lift-ups, a folding lift and a file drawer](docs/images/motions.jpg)
+
+There's a plain **Hinge left** and **Hinge right** too. **Back to fixed** undoes any of them, and **Check for
+collisions** tells you if a door meets a shelf, a soffit or its neighbour. The hardware is our own simple version, laid
+out after the real thing (Blum lift systems, KV pocket slides, Häfele sliding gear). It's for pictures, so don't
+drill from it. [How each one works](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/handoff.md#other-ways-to-open)
 
 ## How the chain works
 
@@ -43,7 +66,8 @@ Each tool hands its work to the next, so a change to the cabinet is an export aw
 | 4 | **Quick Shots**, in Blender | Pick a room, a light and your shots | The pictures and the GIF |
 
 The names are what make it work. Handoff knows which boards swing or slide, and where each hinge goes,
-because Woodwork named them. Boards you draw yourself get their wood too, but no hinges and no movement.
+because Woodwork named them. Boards you draw yourself get their wood too, but they
+only open if you [add the motion by hand](#more-ways-to-open).
 
 ## Cabinet Vision and PYTHA
 
@@ -52,7 +76,7 @@ Blender, press **All of it**, then set up your shots.
 
 | | Import it with | Confirmed working | Not yet |
 |---|---|---|---|
-| **Cabinet Vision** `.dae` | [Cabinet Vision to Blender](https://github.com/ihartred-cpu/Cabinet-Vision-to-Blender) | Doors, drawers and rollouts open. So do LEGRABOX drawers, if your Cabinet Vision has the [LEGRABOX package](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/other-programs.md#legrabox). Metal parts get their finishes, and woods are picked from the material names | Fronts exported without hinges stay shut. Bare CV colours need a wood picked by hand. Corner and angled cabinets are untested |
+| **Cabinet Vision** `.dae` | [Cabinet Vision to Blender](https://github.com/ihartred-cpu/Cabinet-Vision-to-Blender) | Doors, drawers and rollouts open. So do LEGRABOX drawers, if your Cabinet Vision has the [LEGRABOX package](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/other-programs.md#legrabox). Metal parts get their finishes, and woods are picked from the material names | Fronts exported without hinges stay shut. You can [hang those by hand](#more-ways-to-open). Bare CV colours need a wood picked by hand. Corner and angled cabinets are untested |
 | **PYTHA** `.glb` | Blender's own glTF import | Doors open on their LH or RH side, drawers open with their boxes and handles, and woods are picked from the material names | Only tried on base cabinets with Kitchen Wizard's group names. Grain always runs along a board's longest side |
 
 Both keep the hinges, runners and handles from the job. The hardware picker doesn't swap them yet.
@@ -70,8 +94,8 @@ PYTHA jobs you only need the two for Blender, plus the importer above for Cabine
 | Download | Where it goes |
 |---|---|
 | [SolidCraft plugin](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/solidcraft-plugin-blender-handoff-0.3.0.zip) | In SolidCraft, **Preferences > Plugins > Install plugin…**, then choose a folder for the exports |
-| [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff-0.10.1.zip) | Drag the zip into the Blender window |
-| [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots-0.3.2.zip) | Drag the zip into the Blender window |
+| [Handoff for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/blender_handoff-0.14.0.zip) | Drag the zip into the Blender window |
+| [Quick Shots for Blender](https://github.com/ihartred-cpu/solidcraft-blender/raw/main/downloads/quick_shots-0.4.0.zip) | Drag the zip into the Blender window |
 
 ## From design to pictures
 
@@ -109,7 +133,7 @@ press **All of it**. With nothing else added, you get this:
 
 - [Picking materials](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/materials.md): the built-in woods, your own photos, board edges,
   and different woods for fronts and cabinets.
-- [Handoff](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/handoff.md): your own hardware models, glass, wood lists in a file, and what to do
+- [Handoff](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/handoff.md): pocket doors, lift-ups and sliding doors, your own hardware models, the drawer outlet, section cuts, glass, wood lists in a file, and what to do
   if the wood doesn't change.
 - [Cabinet Vision, PYTHA and Home Builder jobs](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/other-programs.md): how to import them, what works and what doesn't yet.
 - [Quick Shots](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/docs/quick-shots.md): every option, and how long renders take.
@@ -122,4 +146,4 @@ The Blender add-ons are under the [GNU GPL, version 3 or later](https://github.c
 [MIT](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/solidcraft-plugin/LICENSE), and the examples are
 [free for any use](https://github.com/ihartred-cpu/solidcraft-blender/blob/main/examples/LICENSE.md).
 
-This is an independent project. It isn't made or endorsed by SolidCraft or Blender.
+This is an independent project. It isn't made or endorsed by SolidCraft, Blender or any hardware maker named here.

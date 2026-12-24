@@ -25,7 +25,7 @@ Install the Handoff and Quick Shots add-ons first. For Cabinet Vision and PYTHA,
 **What doesn't yet**
 
 - A front that was exported without hinge parts stays shut. That's fine for fillers, but it also happened to flaps
-  and tall doors.
+  and tall doors. Select it and press one of the [other ways to open](handoff.md#other-ways-to-open).
 - When both halves of a runner are named `CHROME`, they stay on the cabinet while the drawer slides out.
 - Plain Cabinet Vision colours have no name to go by. They're listed as *CV colour 2* and so on, with the parts that
   use them, and you pick the wood under **Materials**.
@@ -84,7 +84,8 @@ it** again.
 
 **What doesn't work yet**
 
-- Flip-up doors stay shut.
+- Flip-up doors stay shut. The buttons for [other ways to open](handoff.md#other-ways-to-open) should work on them, but
+  they haven't been tried on a Home Builder job.
 - Doors on face-frame cabinets get the hinge for frameless ones. No real face-frame job has been tried.
 
 ## For Cabinet Vision and PYTHA

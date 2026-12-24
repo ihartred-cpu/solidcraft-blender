@@ -63,7 +63,8 @@ Woodwork sends hinges and runners over as simple stand-ins. Choose what replaces
 panel, then press **Put the hardware on** (or **All of it**). Change a dropdown and press it again to swap
 them all. The models are shared, so a big kitchen stays light.
 
-Simple hinges, plates, runners, bar pulls and round knobs are built in. **Make these my defaults** starts
+Simple hinges, plates, runners, bar pulls and round knobs are built in. An undermount runner shows the profile
+screwed to the cabinet's side, laid out to common Blum sizes. **Make these my defaults** starts
 every new scene on what's picked now.
 
 ### Casters, legs and shelf pins
@@ -89,6 +90,20 @@ fit, and one gets a knob. **Pulls on** decides the rest:
 
 The second choice also puts pulls on doors meant to have none, so decide per job. A corner door's return
 leaf never gets one.
+
+### Using a part you've put in the scene
+
+The quickest way to use your own hardware. Press **Put the hardware on** first, so there are hinges and pulls to aim at.
+
+1. Bring your part into the Blender file, and put it where one belongs, right over the hinge, plate, runner, pull or
+   knob that's there.
+2. Select it and press **Use my selected part** under **Hardware**.
+3. Check what it is and name it. For a hinge or an undermount runner, say whether it **rides with the door or drawer**
+   or **stays on the cabinet**. To use both halves, add them one after the other under the same name.
+
+It goes on every matching spot, and is saved to your [hardware folder](#where-your-choices-are-kept), so it's in the
+dropdown on later jobs. Your original is hidden in a collection called *Handoff set aside*. A runner isn't stretched to
+other lengths. LEGRABOX sides, pocket slides and sliding gear are added with **Line up a new model**, below.
 
 ### Adding your own model
 
@@ -166,6 +181,16 @@ the cup, lever 1 joining the first of each. Without `linkage` the add-on uses th
 }
 ```
 
+## Drawer outlet
+
+Select any part of a drawer that opens and press **Add outlet** under **Selected drawer**. A charging outlet goes on the
+back of the box, and its cord arm unfolds as the drawer runs. Pick **White**, **Black** or **Stainless** in the box that
+appears at the bottom left of the view. **Remove outlet** takes it out.
+
+It's our own simple model at the sizes of a slim in-drawer outlet (cover 182 x 64 x 7.5 mm, box 49 mm deep). It warns
+you when the drawer box is too narrow or low for it, has less than 2 in behind it, or the cabinet is over 24 in deep.
+No cutout is drawn in the drawer back, and the arm isn't part of the collision check.
+
 ## Glass
 
 Woodwork's glass panes become real glass on their own. An aluminum door's insert picks its kind (satin,
@@ -190,4 +215,64 @@ time: closed, open, closed. Quick Shots uses that for its doors-open picture and
 - A rollout behind doors waits until they're open. Everything else opens together. A door that would meet
   something in front of it straight away (a blind corner's) still opens fully, and the report names it.
 - The return leaf of a corner cabinet's door swings with the first. It doesn't get a pull.
-- A door with no hinges, or a drawer with no runners, doesn't move.
+- A door with no hinges, or a drawer with no runners, doesn't move by itself. You can add the motion by hand, as below.
+
+## Other ways to open
+
+These are the buttons under **Selected panel**. Select the panel in the 3D view and press one. The biggest selected
+part is the front. Handles on its face and anything else you select go with it. It follows the **Open** slider like
+everything else, and **Back to fixed** puts it back as it was.
+
+On a Cabinet Vision, PYTHA or Home Builder job, press **All of it** first. The panel has to be upright.
+
+| Button | What it does |
+|---|---|
+| Hinge left, Hinge right | A normal door, with hinges and plates. The side is as you face it. |
+| Pocket left, Pocket right | The door swings square to the front, then slides back into the cabinet. |
+| Sliding doors | Two doors on a track along the top. Select both. |
+| Trash pull-out | The front runs out with two bins. |
+| File drawer | The front runs out with a box of hanging files. |
+| Flap up (HK top) | Tilts up 107 degrees on an arm each side. |
+| Small flap up (HK-S) | The same, on a compact stay, for a small light front. |
+| Lift straight up (HL) | Rises and stays upright. |
+| Folding lift (HF) | Two panels, one above the other, fold up together. Select both. |
+| Up and over (HS) | Goes up and leans back over the cabinet. |
+
+The hardware is our own simple version, not the makers' models. The lift-ups' paths are close to Blum's, but Blum
+doesn't publish them, so they're approximate. Use the maker's own sheets for drilling and clearances.
+
+**Pocket doors** get two slides, their channels on the pocket wall and the shaft that joins them, laid out like KV's
+8091. The slide is picked to suit the door and the cabinet's depth, and the message says how far the door goes in and
+how much stays out. The pocket wall isn't drawn. Shelves, a top or a bottom that reach into the pocket have to be cut
+back in your design, and the message names what's in the way.
+
+**Sliding doors** are laid out like Häfele's Slido F-Line21 12C, for doors 16 to 19 mm thick, up to 1000 mm wide and 6
+to 12 kg. Outside that it still works, but it warns you. If both doors sit in one plane, the back one is moved in onto
+its own track. The groove and the drilling in the doors aren't cut.
+
+You can put your own models in for the pocket slides and the sliding gear, like any other
+[hardware](#adding-your-own-model).
+
+### Check for collisions
+
+Runs every front from shut to open, one at a time, with the rest shut. Fronts that hit something are selected and
+listed in a text called *Handoff collisions*, in Blender's Text Editor. Each motion you add by hand is checked as you
+add it.
+
+It finds doors, drawers and boxes running into the job. It doesn't check the hardware, or two fronts that are open at
+the same time, and it ignores anything under 2 mm. So a clean result isn't a promise.
+
+## Section cut
+
+![A demo kitchen cut from the side, with the drawers open](images/section.jpg)
+
+*A plain render of the example kitchen.*
+
+Under **Section cut**, press **Front**, **Side** or **Top** to cut that side away. The cut goes through the selected part,
+or the middle of the job. It appears as a flat sheet in the 3D view: press G to move it, R to tilt it, and I to key it.
+**Animate the cut** keys it sweeping in from the current frame, and then the fronts opening. **Remove the cut** puts
+everything back.
+
+Boards and hardware are both cut, and the cut faces show in flat red. Nothing is changed in the meshes: the cut is done
+in the materials, so it shows in **Material Preview** and renders, not in Solid view. It has been rendered with Cycles,
+not yet with Eevee. Materials linked from another file stay whole.

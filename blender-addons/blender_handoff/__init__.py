@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Blender Handoff",
     "author": "Blender Handoff",
-    "version": (0, 10, 1),
+    "version": (0, 14, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Handoff",
     "description": "Finishes a SolidCraft .usdz from Blender Handoff: your wood photos with the grain SolidCraft chose, detailed hardware models, real glass, and doors and drawers that open",
@@ -37,9 +37,11 @@ import math
 import os
 import random
 import re
+import time
 
 import bmesh
 import bpy
+from mathutils.bvhtree import BVHTree
 from mathutils import Euler, Matrix, Vector
 
 
@@ -676,6 +678,8 @@ FINISHES = [
     (("rubber",), (0.018, 0.019, 0.021), 0.0, 0.62),  # a caster's tread
     (("leg black plastic",), (0.022, 0.022, 0.024), 0.0, 0.42),
     (("caster core",), (0.05, 0.052, 0.056), 0.0, 0.38),
+    (("file green",), (0.075, 0.13, 0.075), 0.0, 0.7),
+    (("file manila",), (0.55, 0.40, 0.17), 0.0, 0.7),
     (("caster zinc",), (0.62, 0.64, 0.65), 1.0, 0.27),
     (("schwarz", "black"), (0.02, 0.02, 0.02), 0.0, 0.50),
     (("dunkelgrau", "dark grey", "darkgrey", "anthrazit"), (0.06, 0.065, 0.07), 0.0, 0.50),
@@ -792,7 +796,7 @@ def load_model(scene, key, entry, base, target_box, mirrored=False):
     a = rot.to_matrix().to_4x4() @ Matrix.Scale(float(entry.get("scale", 1.0)) * unit, 4)
     roots = [o for o in objs if o.parent not in objs]
     for o in roots:
-        o.matrix_world = a @ o.matrix_world
+        o.matrix_world = a @ (o.matrix_world if o.constraints else _world_of(o))
     bpy.context.view_layer.update()
     shift = Vector([v * 0.001 for v in entry.get("offset_mm", [0, 0, 0])])
     if entry.get("fit", "center") == "center" and target_box is not None:
@@ -823,8 +827,9 @@ def _hand(obj, entry):
     if not pts:
         return False
     centre = sum(pts, Vector()) / len(pts)
-    x = obj.matrix_world.to_3x3() @ Vector((1, 0, 0))
-    outward = (obj.matrix_world.translation - centre).dot(x) > 0
+    world = _world_of(obj)
+    x = world.to_3x3() @ Vector((1, 0, 0))
+    outward = (world.translation - centre).dot(x) > 0
     return outward != (hand == "+x")
 
 
@@ -863,6 +868,13 @@ def _restore(obj):
     obj.hide_viewport = False
     for part in PARTS:
         _drop_extra(obj, part)
+
+
+def _world_of(o):
+    """`o`'s world matrix from its parents' and its own transform: a hidden stand-in's matrix_world is
+    left unworked-out after a file is opened."""
+    above = _world_of(o.parent) @ o.matrix_parent_inverse if o.parent is not None else Matrix.Identity(4)
+    return above @ o.matrix_basis
 
 
 def swap_hardware(settings, base, scene, objects=None, tag=""):
@@ -932,11 +944,11 @@ def swap_hardware(settings, base, scene, objects=None, tag=""):
                 # a stay part hangs on the carcass; a half part too, until the rig takes it
                 extra.parent = _carcass(obj.parent)
                 extra.matrix_parent_inverse = Matrix.Identity(4)
-                extra.matrix_world = obj.matrix_world.copy()
+                extra.matrix_world = _world_of(obj)
                 if part == "link":
                     # from the arm's nose to the cup, wherever the door is
                     nose = Vector((ARM_NOSE[0] - _crank(key), ARM_NOSE[1], 0)) * 0.001
-                    extra.matrix_world = obj.matrix_world @ Matrix.Translation(nose)
+                    extra.matrix_world = _world_of(obj) @ Matrix.Translation(nose)
                     reach = extra.constraints.new("STRETCH_TO")
                     reach.target = bpy.data.objects.get(obj.name + " model") or obj
                     reach.rest_length = LEVER_MM * 0.001
@@ -1308,6 +1320,83 @@ def _under_clip():
     return [body, tab] + screws
 
 
+def _under_case(L):
+    """An undermount's (or LEGRABOX's) cabinet member, mm, in the runner's frame (+X toward the cabinet side, whose face
+    is at x 6). Laid out to a Blum TANDEM's sizes: a 1.8 mm sheet 47.5 high standing 2.5 off the side,
+    a foot reaching 44.4 in under the drawer, holes 37, 69, 261 and 517 (a 545 long one's) from the
+    front in rows 24.3 and 36.3 above its foot. The shape itself is our own, plain."""
+    zinc, dark = "zinc", "black plastic"
+    face, back = 6 - 2.5 - 1.8, 6 - 2.5  # the upright's two faces
+    foot, reach = -12.0, 6 - 44.4
+    parts = [_box("case upright", face, back, 0, L, foot, foot + 47.5, zinc, 0.5),
+             _box("case foot", reach, back, 0, L, foot, foot + 1.8, zinc, 0.4),
+             _box("case lip", reach, reach + 1.8, 0, L, foot, foot + 7, zinc, 0.4),
+             _box("case rail", -32, -16, 10, L, foot + 1.8, -4, zinc, 0.4)]
+    at = [37.0, 69.0] + ([261.0] if L > 320 else []) + [L - 28.0]
+    for k, y in enumerate(at, 1):
+        parts.append(_cylinder(f"case hole {k}", 3.0, face - 0.05, face + 0.3, "X", dark, at=(y, foot + 24.3), segments=20))
+        parts.append(_hex_screw(f"case screw {k}", face, zinc, at=(y, foot + 36.3), r=4.2, h=0.7, socket=2.4,
+                                drive="cross", axis="X", sign=-1.0))
+    return parts
+
+
+def _pocket_kit_model(what, L):
+    """A rack-and-pinion pocket door slide in the KV 8091 "4x4" layout, mm: our own simple shape. The
+    slides' frame: x 0 the pocket wall's face (+X into the wall), y 0 the slide's front end (+Y back),
+    z 0 its centre. The channel stays on the wall; a carriage carrying the hinge plate runs along it."""
+    black, zinc = "onyx", "zinc"
+    if what == "case":
+        parts = [_box("channel web", -3, 0, 0, L, -23, 23, black, 0.4),
+                 _box("channel lip top", -12, -3, 0, L, 19, 23, black, 0.4),
+                 _box("channel lip foot", -12, -3, 0, L, -23, -19, black, 0.4),
+                 _box("rack", -20, -3, 14, L - 6, 23, 27, black, 0.2)]
+        parts += [_box(f"rack tooth {k}", -20, -12, y, y + 4, 27, 30, black)
+                  for k, y in enumerate(range(16, int(L) - 12, 9))]
+        parts += [_hex_screw(f"channel screw {k}", -3, zinc, at=(y, 0), r=4.2, h=2.0, socket=2.4,
+                             drive="cross", axis="X", sign=-1.0) for k, y in enumerate((24.0, L - 18.0))]
+        parts.append(_box("inner track", -6, -3, 2, L - 4, -13, 13, zinc, 0.5))
+        return parts
+    if what == "rail":
+        parts = [_box("carriage", -13, -6, 4, 110, -13, 13, zinc, 0.5),
+                 _box("hinge plate", -17, -13, 4, 110, -140, 140, black, 1.0),
+                 _cylinder("pinion", 12, -21, -13, "X", black, at=(95, 29), segments=20)]
+        parts += [_hex_screw(f"plate screw {k}", -17, zinc, at=(y, z), r=3.8, h=1.8, socket=2.2,
+                             drive="cross", axis="X", sign=-1.0)
+                  for k, (y, z) in enumerate(((22, 126), (22, 98), (22, -98), (22, -126), (70, 0)))]
+        return parts
+    if what == "shaft":  # ties the two pinions together so the door can't rack
+        return [_cylinder("shaft", 5, -L / 2, L / 2, "Z", black, at=(-17, 95), segments=20)]
+    raise ValueError(f"No built-in pocket part called {what}")
+
+
+def _slider_kit_model(what, L):
+    """A small top-running sliding door set laid out like Haefele's Slido F-Line21 12C (two roller
+    housings a door in a 35 mm bore, a track each, a pin guide in the bottom groove), mm: our own
+    simple shape. The gear's frame: x 0 the bore's centre, y 0 the door's back face (+Y back), z 0
+    the door's top edge. The track's: x 0 its left end, y 0 the door's middle plane, z 0 its foot.
+    The guide's: z 0 the door's bottom edge."""
+    plastic, steel, alu = "pale grey", "zinc", "brushed nickel"
+    if what == "gear":
+        parts = [_box("gear housing", -48, 48, 0, 5, -30, -1, plastic, 1.2),
+                 _cylinder("bore cup", 17.5, -12, 0, "Y", plastic, at=(0, -11), segments=32),
+                 _box("axle arm", -6, 6, -12, 5, -3, -1, steel, 0.4),
+                 _cylinder("axle", 2.5, -2, 9, "Z", steel, at=(0, -9.5), segments=16),
+                 _cylinder("roller", 6, -3.5, 3.5, "Y", "black plastic", at=(0, 11), segments=28)]
+        parts[-1].location.y = -0.0095
+        parts += [_hex_screw(f"gear screw {k}", 5, steel, at=(x, -14), r=3.6, h=1.8, socket=2.0, drive="cross")
+                  for k, x in enumerate((-32, 32))]
+        return parts
+    if what == "track":
+        return [_box("track web", 0, L, -8, 8, 11.5, 13, alu, 0.3),
+                _box("track face", 0, L, -8, -6.6, 0, 11.5, alu, 0.3),
+                _box("track back", 0, L, 6.6, 8, 0, 11.5, alu, 0.3)]
+    if what == "guide":
+        return [_cylinder("guide pin", 4, -16.5, -4.5, "Z", plastic, segments=20),
+                _cylinder("guide collar", 7, -4.5, -3, "Z", plastic, segments=28),
+                _box("guide tongue", -8, 8, -2.7, 2.7, -3, 5, "black plastic", 0.8)]
+    raise ValueError(f"No built-in slider part called {what}")
+
+
 def build_builtin(what, length=0.45, cc=PULL_CC, crank=0.0):
     """The objects of built-in model `what` (not linked to any collection)."""
     L = length * 1000
@@ -1328,9 +1417,13 @@ def build_builtin(what, length=0.45, cc=PULL_CC, crank=0.0):
         return parts
     if what == "legrabox runner":  # inside the side: next to nothing shows
         return [_box("drawer member", -4, 4, 10, L - 10, 1, 9, "zinc", 0.3)]
-    if what == "legrabox cabinet":  # the cabinet profile on the carcass side, below the drawer
-        return [_box("cabinet profile", -5, 5, 0, L - 5, -13, 0, "zinc", 0.4)]
+    if what == "legrabox cabinet":  # the same case profile as the undermount's (TANDEM and LEGRABOX share it)
+        return _under_case(L)
     nickel, zinc, black, steel = "nickel", "zinc", "black plastic", "stainless steel"
+    if what.startswith("slider "):
+        return _slider_kit_model(what.split()[1], L)
+    if what.startswith("pocket "):
+        return _pocket_kit_model(what.split()[1], L)
     if what == "hinge cup":  # turns with the door: -Y out through the door, +X inboard
         # a pressed cup with its rim, the screw wings either side, the two lever pins inside
         cup = _lathe("cup", [(0, -11.5), (16.4, -11.5), (17.5, -10.4), (17.5, 0), (19.6, 0), (20.2, 0.6),
@@ -1355,10 +1448,11 @@ def build_builtin(what, length=0.45, cc=PULL_CC, crank=0.0):
         parts.append(cap)
         # a screw through the cap at its back end (the plate fixing screw on the real thing)
         parts.append(_hex_screw("arm screw", 16.2 - c, zinc, at=(47.5, 0), r=3.8, h=2.2, socket=2.0, axis="X"))
-        parts += [_cylinder(f"arm pin {i + 1}", 1.3, -6.6, 6.6, "Z", nickel, at=tuple(p), segments=16)
+        parts += [_cylinder(f"arm pin {i + 1}", 1.3, -6.1 if i == 0 else -6.6, 6.1 if i == 0 else 6.6, "Z", nickel, at=tuple(p), segments=16)
                   for i, p in enumerate(HINGE_LINKAGE["arm"])]
         parts += [_cylinder(f"arm pin head {i + 1}{'ab'[j]}", 2.0, z0, z1, "Z", nickel, at=tuple(p), segments=20)
-                  for i, p in enumerate(HINGE_LINKAGE["arm"]) for j, (z0, z1) in enumerate(((-8.2, -7.9), (7.9, 8.2)))]
+                  for i, p in enumerate(HINGE_LINKAGE["arm"]) for j, (z0, z1) in enumerate(
+                      ((-6.2, -5.9), (5.9, 6.2)) if i == 0 else ((-8.2, -7.9), (7.9, 8.2)))]
         return parts
     if what in ("hinge lever 1", "hinge lever 2"):  # from its arm pin to its cup pin, hinge shut
         i = int(what[-1]) - 1
@@ -1386,12 +1480,12 @@ def build_builtin(what, length=0.45, cc=PULL_CC, crank=0.0):
         # about its middle
         return _slide_member(what.split()[1], L)
     if what == "under drawer":  # Woodwork's undermount: a bar centred on X, z -1..13, in the drawer
-        return [_box("drawer member", -6, 6, 0, L - 10, 1, 12.5, zinc, 0.4),
+        return [_box("drawer member", -30, -18, 62, L - 10, 1, 11, zinc, 0.4),  # under the bottom, behind the clip
                 *_under_clip()]
     if what == "under cabinet":
-        return [_box("cabinet profile", -7, 7, 10, L, -12, 1, zinc, 0.4)]
+        return _under_case(L)
     if what == "under carriage":
-        return [_box("carriage", -6.5, 6.5, 5, L - 20, -1, 1, zinc, 0.3)]
+        return [_box("carriage", -30.5, -17.5, 5, L - 20, -4, 1, zinc, 0.3)]
     if what in ("bar pull", "bar pull black"):  # X along the screws, -Y out of the front
         f = black if what.endswith("black") else steel
         half = cc / 2
@@ -1617,6 +1711,7 @@ def place_pulls(scene, pull, knob, base, where="holes", objects=None):
             cc = (b - a).length
             coll, stretch = model(pull, "pull", cc)
             inst = _place(scene, obj, f"{obj.name} pull {i + 1}", coll, face((a + b) / 2), (b - a), out)
+            inst["handoff_cc"] = cc * 1000
             if abs(stretch - 1) > 0.01:
                 inst.scale.x *= stretch
             report["pulls"] += 1
@@ -1643,7 +1738,7 @@ def place_pulls(scene, pull, knob, base, where="holes", objects=None):
 # for the length it is drawn at (it is stretched to each drawer's).
 
 BOX_HEIGHTS = (("N", 66.5), ("M", 90.5), ("K", 128.5), ("C", 177.0), ("F", 241.0))
-LBX_RUNNER = {"builtin": "legrabox runner", "fit": "origin", "stay": {"builtin": "legrabox cabinet"}}
+LBX_RUNNER = {"builtin": "legrabox runner", "fit": "origin", "hand": "+x", "stay": {"builtin": "legrabox cabinet"}}
 
 
 def _box_letter(height_mm):
@@ -1691,6 +1786,9 @@ def place_legrabox(scene, entry, base):
         if o.get("handoff_box_hidden"):
             o.hide_render = o.hide_viewport = False
             del o["handoff_box_hidden"]
+        if o.get("handoff_box_colour"):  # a front fixing bracket goes back to its own finish
+            o.material_slots[0].material = bpy.data.materials.get(o["handoff_box_colour"])
+            del o["handoff_box_colour"]
     drawers = legrabox_drawers(scene)
     report = {"drawers": len(drawers), "heights": sorted({d[3] for d in drawers}), "cv_parts": cv_legrabox(scene)}
     if entry is None or not drawers:
@@ -1732,6 +1830,14 @@ def place_legrabox(scene, entry, base):
             side["handoff_box_hidden"] = True
         swap_hardware({"hardware": {"HW slide under *": entry.get("runner", LBX_RUNNER)}}, base, scene,
                       objects=runners, tag=" legrabox")
+        # the front fixing brackets take the colour of the sides picked
+        shown = [m for m in coll.all_objects if m.type == "MESH" and m.material_slots and m.material_slots[0].material]
+        if shown:
+            paint = max(shown, key=lambda m: m.dimensions.length).material_slots[0].material
+            for o in g.children_recursive:
+                if o.type == "MESH" and o.name.startswith("DG_BRKT") and o.material_slots and o.material_slots[0].material:
+                    o["handoff_box_colour"] = o.material_slots[0].material.name
+                    o.material_slots[0].material = paint
     return report
 
 
@@ -1756,6 +1862,8 @@ KINDS = [
     ("plate", "Hinge plate", ["HW hinge plate"]),
     ("runner", "Side-mount runner", ["HW slide cabinet *", "HW slide middle *", "HW slide drawer *"]),
     ("under", "Undermount runner", ["HW slide under *"]),
+    ("pocket", "Pocket door slide", ["HW pocket slide *", "HW pocket shaft *"]),
+    ("slider", "Sliding door gear", ["HW slider gear *", "HW slider track *", "HW slider guide *"]),
     ("pull", "Pull", ["pull"]),
     ("knob", "Knob", ["knob"]),
 ]
@@ -1779,6 +1887,13 @@ BUILTIN_CHOICES = {
     "under": {"Simple undermount runner": {"HW slide under *": {
         "builtin": "under drawer", "fit": "origin", "hand": "+x",
         "stay": {"builtin": "under cabinet"}, "half": {"builtin": "under carriage"}}}},
+    "pocket": {"4x4 pocket slide (KV 8091 layout)": {
+        "HW pocket slide *": {"builtin": "pocket rail", "fit": "origin", "stay": {"builtin": "pocket case"}},
+        "HW pocket shaft *": {"builtin": "pocket shaft", "fit": "origin"}}},
+    "slider": {"Slido F-Line21 12C layout": {
+        "HW slider gear *": {"builtin": "slider gear", "fit": "origin"},
+        "HW slider track *": {"builtin": "slider track", "fit": "origin"},
+        "HW slider guide *": {"builtin": "slider guide", "fit": "origin"}}},
     "pull": {"Bar pull, stainless": {"pull": {"builtin": "bar pull", "fit": "origin"}},
              "Bar pull, black": {"pull": {"builtin": "bar pull black", "fit": "origin"}}},
     "knob": {"Round knob, stainless": {"knob": {"builtin": "knob", "fit": "origin"}},
@@ -1789,7 +1904,7 @@ BUILTIN_CHOICES = {
 def kind_of(key):
     """Which dropdown a hardware key belongs to ("HW slide under 21 in" -> "under")."""
     k = key.lower().replace("_", " ")
-    for word, kind in (("legrabox", "legrabox"), ("plate", "plate"), ("hinge", "hinge"), ("under", "under"), ("slide", "runner"),
+    for word, kind in (("legrabox", "legrabox"), ("slider", "slider"), ("pocket", "pocket"), ("plate", "plate"), ("hinge", "hinge"), ("under", "under"), ("slide", "runner"),
                        ("runner", "runner"), ("knob", "knob"), ("pull", "pull")):
         if word in k:
             return kind
@@ -1973,6 +2088,7 @@ def apply_picker(scene, overrides=None, kinds=None):
         settings, _ = _looks_settings(scene)
         rig_fronts(settings, scene)
     scene.frame_set(frame)
+    section_refresh(scene)
     return report
 
 
@@ -2011,6 +2127,8 @@ DRAFT_KINDS = [("legrabox", "LEGRABOX side", "One side, drawn with x 0 its outer
                ("hinge", "Hinge", ""), ("plate", "Hinge plate", ""),
                ("runner cabinet", "Side runner: cabinet member", ""), ("runner middle", "Side runner: middle member", ""),
                ("runner drawer", "Side runner: drawer member", ""), ("under", "Undermount runner", ""),
+               ("pocket", "Pocket door slide", "Its moving part; name the wall channel under Stays"),
+               ("slider", "Sliding door running gear", ""),
                ("pull", "Pull", ""), ("knob", "Knob", "")]
 
 
@@ -2221,6 +2339,7 @@ def _control(scene, frames):
 # A rollout behind doors waits for them: its doors are fully open at this much of the way, and it
 # runs out over what's left.
 DOORS_FIRST = 0.6
+POCKET_SWUNG = 0.55  # a pocket door is fully swung at this much of the way, then slides back
 REACH = 0.5  # how far in front of itself another front may stand when open (m)
 
 
@@ -2316,7 +2435,8 @@ def _drive(obj, path, index, ctrl, factor, when="together"):
     v.targets[0].id = ctrl
     v.targets[0].data_path = '["open"]'
     way = {"first": f"min(1, open / {DOORS_FIRST})",
-           "last": f"max(0, open - {DOORS_FIRST}) / {1 - DOORS_FIRST:.1f}"}.get(when, "open")
+           "last": f"max(0, open - {DOORS_FIRST}) / {1 - DOORS_FIRST:.1f}",
+           "pocket": f"min(1, open / {POCKET_SWUNG})"}.get(when, "open")
     d.expression = f"{way} * {factor:.6f}"
 
 
@@ -2621,11 +2741,14 @@ def rig_fronts(settings, scene, objects=None):
             z = inboard.cross(-out)
             frame = _frame(origin, -out, z)
             link = _linkage(cups[0])
-            swing, clash = _clear_swing(frame, pts, front - back, link, angle,
-                                        [(hp, ho) for h, hp, ho in fronts if h is not g], still)
+            if g.get("handoff_pocket"):
+                swing, clash = math.radians(90), False  # square to the front, ready to slide back
+            else:
+                swing, clash = _clear_swing(frame, pts, front - back, link, angle,
+                                            [(hp, ho) for h, hp, ho in fronts if h is not g], still)
             if clash:
                 notes.append(f"{_base_name(g.name)} meets something in front of it as it opens")
-            elif swing < angle - 0.01:
+            elif swing < angle - 0.01 and not g.get("handoff_pocket"):
                 notes.append(f"{_base_name(g.name)} opens {math.degrees(swing):.0f} degrees, clear of its neighbours")
             fixed, moving = _hinge_pair(scene, _base_name(g.name), g.parent, frame)
             path = hinge_path(link, swing)
@@ -2712,12 +2835,13 @@ SOURCES = {
         "detect": r"^(S_DSLAB|_HGBASE|_HGARM|_DGSIDE|_DGAMEM|BBT|BBK|LU|RU|UB|DS|DE|TO)$",
         "front": r"^S_D[A-Z]*$",  # door and drawer-front slabs
         "box": r"^(BBT|BBK|BS|BF|BSL|BSR|RO[A-Z]+)$",  # drawer and rollout box parts
+        "front_fixing": r"^DG_BRKT_FNT$",  # the brackets a drawer front hangs on: they go with it
         "box_side": r"^_DGSIDE$",  # a drawer system's own sides (LEGRABOX): they move with the box
         "hinge_cup": r"^_HGBASE$",  # sits in the door: turns with it
         "hinge_stay": r"^(_HGARM|_HPPNL)$",  # arm and plate stay on the cabinet
         "runner_stay": r"^(_DGAMEM|CHROME)$",
         "metal": [(r"^_DGSIDE$", "orion grey"), (r"^_DGAMEM$", "zinc"), (r"^(_HG|_HP)", "nickel"),
-                  (r"^CHROME$", "chrome")],
+                  (r"^CHROME$", "chrome"), (r"^DG_BRKT", "orion grey")],
         "not_board": r"^(_|U_|LN_)|^(WALL|CHROME)$|BORE|DADO|NOTCH",
         "hide": r"BORE$",  # drill marks drawn as flat discs on the faces
     },
@@ -2895,12 +3019,15 @@ def prepare_source(scene, key=None):
         for c in cups:
             ca, cb = _wbox([c])
             cc = (ca + cb) / 2
+            if (cb - ca)[thin] > (cb - ca)[along] + 0.001:
+                continue  # bored into a panel square to this one (an end panel beside the door)
             if a[along] - 0.01 <= cc[along] <= b[along] + 0.01 and a.z - 0.01 <= cc.z <= b.z + 0.01 \
                     and _overlap(ca[thin], cb[thin], a[thin] - 0.002, b[thin] + 0.002) > 0:
                 found.append(c)
         return found
 
     front_cups = {f.name: cups_in(f) for f in fronts}
+    fixings = pick("front_fixing")
 
     # a drawer starts from its bottom: the box is what stands on it, between the sides
     bottoms = [b for b in boxes if (lambda lo, hi: (hi - lo)[2] < min((hi - lo)[0], (hi - lo)[1]) * 0.2)(*_wbox([b]))]
@@ -2947,12 +3074,23 @@ def prepare_source(scene, key=None):
             members.append(best[1])
             out = Vector((0, 0, 0))
             out[deep] = float(best[2])
+            # its fixing brackets: against the back of the front, within its width and height
+            flo_, fhi_ = _wbox([best[1]])
+            for o in fixings:
+                a, b = _wbox([o])
+                c = (a + b) / 2
+                gap = (a[deep] - fhi_[deep]) if best[2] < 0 else (flo_[deep] - b[deep])
+                if o.name not in used and flo_[wide] - 0.005 <= c[wide] <= fhi_[wide] + 0.005 \
+                        and flo_.z - 0.01 <= c.z <= fhi_.z + 0.01 and -0.02 <= gap <= 0.02:
+                    members.append(o)
         else:
             # a rollout (behind doors): it runs out away from its back, else toward the
             # nearest front ahead of it
             out = Vector((0, 0, 0))
             mid = (blo[deep] + bhi[deep]) / 2
             back = [o for o in members[1:] if (lambda a, b: (b - a)[deep] < 0.03 and (b - a)[wide] > 0.1)(*_wbox([o]))]
+            # a box front ("ROF") is just as flat and wide: go by the parts named as backs
+            back = [o for o in back if re.search(r"BK$", _part_name(o))] or back
             if back:
                 out[deep] = -1.0 if sum(_wbox(back), Vector())[deep] / 2 > mid else 1.0
             else:
@@ -3007,6 +3145,26 @@ def prepare_source(scene, key=None):
         report["doors"] += 1
     report["fronts_left"] = sum(1 for f in fronts if f.name not in used)
     return report
+
+
+def _runner_spots(box, others, across, deep):
+    """Where a box's two undermounts sit across it: (low side, high side). The model's cabinet side is
+    6 mm out from its middle, so each goes 6 mm in from the board found just outside the box, or from
+    5 mm outside it (an undermount's usual gap) when there's none."""
+    lo, hi = _wbox(box)
+    spots = []
+    for sign in (-1, 1):
+        outer = (hi if sign > 0 else lo)[across]
+        gaps = []
+        for o in others:
+            a, b = _wbox([o])
+            if (b - a)[across] < 0.05 and _overlap(a.z, b.z, lo.z, hi.z) > 0 \
+                    and _overlap(a[deep], b[deep], lo[deep], hi[deep]) > 0.1:
+                d = ((a if sign > 0 else b)[across] - outer) * sign
+                if -0.002 <= d <= 0.02:
+                    gaps.append(d)
+        spots.append(outer + sign * (min(gaps, default=0.005) - 0.006))
+    return spots
 
 
 def _is_cup(obj):
@@ -3263,9 +3421,10 @@ def bake_home_builder(scene):
             at = fc.copy()
             at[thin] = fhi[thin] if out[thin] < 0 else flo[thin]  # the front's back face, where the box starts
             at.z = rest[0].z if box else flo.z
-            # an undermount runs along each side of the box, a little in from its outer face
+            # an undermount runs along each side of the box, against the cabinet side
             across = 1 - thin
-            ends = (rest[0][across] + 0.022, rest[1][across] - 0.022) if box else (at[across],)
+            others = [v for v in copies.values() if v.type == "MESH" and v not in members]
+            ends = _runner_spots(box, others, across, thin) if box else (at[across],)
             for i, x in enumerate(ends, 1):
                 at[across] = x
                 mk = _marker(new, f"HW_slide_under_{round(depth * 100) * 10}_mm_{(report['drawers'] + 1) * 10 + i}",
@@ -3509,7 +3668,14 @@ def material_base(name):
     Cabinet Vision's texture materials lose their folder and colour code:
     "images\\WoodMaple_cee3ec" -> "WoodMaple"."""
     name = re.sub(r"(_Blender(_\d+)?)?(_(fronts|boxes|carcass))?(\.\d{3})?$", "", name)
-    return re.sub(r"_[0-9a-f]{6}$", "", re.sub(r"^images[\\/]", "", name))
+    name = re.sub(r"_[0-9a-f]{6}$", "", re.sub(r"^images[\\/]", "", name))
+    # SolidCraft writes one material a board, "<material>_<render setup>_<n>", and the setup can
+    # have any name: numbered ones go with the unnumbered one they were copied from
+    numbered = re.match(r"(.+)_\d{1,4}$", name)
+    if numbered and bpy.context.scene.get("handoff_source", "solidcraft") == "solidcraft" \
+            and bpy.data.materials.get(numbered[1]) is not None:
+        return numbered[1]
+    return name
 
 
 def material_label(base):
@@ -3535,7 +3701,7 @@ def _boards(scene):
     skip = set(models.all_objects) if models else set()
     key = scene.get("handoff_source", "solidcraft")
     return [o for o in scene.objects if o.type == "MESH" and o not in skip and stand_in(o) is None
-            and not o.get("handoff_detail") and not is_glass(o) and not o.hide_render
+            and not o.get("handoff_detail") and not o.get("handoff_outlet") and not is_glass(o) and not o.hide_render
             and (key == "solidcraft" or role_by_source(o, key) is not None)]
 
 
@@ -3580,6 +3746,10 @@ def _unedge(obj):
 def find_materials(scene):
     """Fills the list from the design, keeping choices already made. Returns the number of rows."""
     scene, _ = job_scene(scene)
+    for r in scene.handoff_mats:  # a list made before boards were grouped: keep its per-part choices
+        base = material_base(r.base)
+        if base != r.base and r.role != "all" and r.use != "keep" and _row(scene, base, r.role) is None:
+            r.base, r.label = base, material_label(base) + " · " + ROLE_LABEL[r.role].lower()
     counts = {}
     for o in _boards(scene):
         for i, s in enumerate(o.material_slots):
@@ -3838,7 +4008,113 @@ def apply_material_picker(scene):
             uv_name = users[0].data.uv_layers[0].name if users and users[0].data.uv_layers else None
             kind = rebuild(mat, look, base, scale_uv, uv_name, seeds.get(name))
             report[{"photo": "photos", "wood": "woods"}.get(kind, "colours")] += 1
+    section_refresh(scene)
     return report
+
+
+def remember_materials(scene):
+    """Notes what every board was given, so a material dragged on later can be told from it."""
+    for o in _boards(scene):
+        for i, s in enumerate(o.material_slots):
+            if s.material is not None and not s.material.get("handoff_edge"):
+                _slot_origin(o, i)
+
+
+def dragged_materials(scene):
+    """[(SolidCraft material, material dragged onto it, board name)]: slots holding something this
+    add-on did not put there. Reads only, so a panel can ask while drawing."""
+    found = {}
+    for o in _boards(scene):
+        rec = o.get("handoff_bases")
+        if not rec:
+            continue
+        role = role_of(o)
+        for i, s in enumerate(o.material_slots):
+            cur, got = s.material, rec.get(str(i))
+            orig = bpy.data.materials.get(got) if got else None
+            if cur is None or orig is None or cur == orig or cur.get("handoff_edge"):
+                continue
+            if cur.name in [f"{orig.name}_{r}" for r, _, _ in ROLES[1:]]:
+                continue
+            base = orig.get("handoff_base") or material_base(orig.name)
+            row = _row(scene, base, role) or _row(scene, base, "all")
+            if row is not None and row.use == "material" and row.material == cur:
+                continue
+            if row is not None and row.use == "library" and cur.get("handoff_library_name") == row.library_material:
+                continue
+            found.setdefault((base, cur.name), o.name)
+    return [(base, name, board) for (base, name), board in sorted(found.items())]
+
+
+def swap_material(scene, base, new, role="all"):
+    """`new` replaces SolidCraft's material `base` on every board that has it (or on one role's boards).
+    Only those boards change; the choice goes in the list, so later passes keep it. Returns boards changed."""
+    scene, _ = job_scene(scene)
+    find_materials(scene)  # keeps every choice already made
+    main = _row(scene, base, "all")
+    if main is None or new is None:
+        return 0
+    row = _row(scene, base, role)
+    if row is None:
+        row = scene.handoff_mats.add()
+        main = _row(scene, base, "all")  # adding can move the list's items
+        row.base, row.role = base, role
+        row.label = material_label(base) + " · " + ROLE_LABEL[role].lower()
+        row.edge, row.edge_color = main.edge, main.edge_color
+    row.use, row.material = "material", new
+    edge, edge_color = row.edge, tuple(row.edge_color)
+    if role == "all":  # "everywhere" wins over separate choices for fronts, boxes or cabinets
+        for i in reversed(range(len(scene.handoff_mats))):
+            r = scene.handoff_mats[i]
+            if r.base == base and r.role != "all":
+                scene.handoff_mats.remove(i)
+    scene.handoff_mat_index = min(scene.handoff_mat_index, len(scene.handoff_mats) - 1)
+    changed = []
+    for o in _boards(scene):
+        if role != "all" and role_of(o) != role:
+            continue
+        slots = [i for i, s in enumerate(o.material_slots)
+                 if s.material is not None and not s.material.get("handoff_edge") and _slot_origin(o, i)[0] == base]
+        if not slots:
+            continue
+        _unedge(o)  # the board's own slots come before the edge slots, so their numbers hold
+        for i in slots:
+            o.material_slots[i].material = new
+        changed.append(o)
+    lay_uvs(changed)
+    if edge != "same":
+        for o in changed:
+            put_edges(o, new, edge, edge_color)
+    section_refresh(scene)
+    return len(changed)
+
+
+def swap_part(scene, role, new):
+    """`new` on every front, drawer box or cabinet board, whatever each has now. Returns boards changed."""
+    scene, _ = job_scene(scene)
+    find_materials(scene)
+    bases = {_slot_origin(o, i)[0] for o in _boards(scene) if role_of(o) == role
+             for i, s in enumerate(o.material_slots) if s.material is not None and not s.material.get("handoff_edge")}
+    return sum(swap_material(scene, base, new, role) for base in sorted(bases))
+
+
+def clicked_material(obj):
+    """The material on the clicked object's active face, else its first; edge materials don't count."""
+    if obj is None or obj.type != "MESH":
+        return None, -1
+    order = [obj.active_material_index] + list(range(len(obj.material_slots)))
+    for i in order:
+        if 0 <= i < len(obj.material_slots):
+            m = obj.material_slots[i].material
+            if m is not None and not m.get("handoff_edge"):
+                return m, i
+    return None, -1
+
+
+def _swap_items(self, context):
+    items = [(r.base, r.label or material_label(r.base), "", _stable(r.base)) for r in self.handoff_mats if r.role == "all"]
+    _ENUM_CACHE["swap_from"] = items or [("", "(find materials first)", "", 0)]
+    return _ENUM_CACHE["swap_from"]
 
 
 def row_to_dict(row, folder):
@@ -4075,6 +4351,91 @@ class HANDOFF_OT_load_material_set(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HANDOFF_OT_swap_material(bpy.types.Operator):
+    bl_idname = "handoff.swap_material"
+    bl_label = "Replace it"
+    bl_description = "Put the new material on every board that has the old one"
+    bl_options = {"REGISTER", "UNDO"}
+    base: bpy.props.StringProperty(options={"SKIP_SAVE"})
+    new: bpy.props.StringProperty(options={"SKIP_SAVE"})
+    part: bpy.props.StringProperty(options={"SKIP_SAVE"})  # a role: every such board, whatever it has
+
+    def execute(self, context):
+        sc = context.scene
+        new = bpy.data.materials.get(self.new) if self.new else sc.handoff_swap_with
+        if new is None:
+            self.report({"ERROR"}, "Pick the new material first")
+            return {"CANCELLED"}
+        if self.part:
+            n = swap_part(sc, self.part, new)
+        else:
+            n = swap_material(sc, self.base or sc.handoff_swap_from, new)
+        self.report({"INFO"} if n else {"WARNING"}, f"{new.name} on {n} boards" if n else "No boards to put it on")
+        return {"FINISHED"} if n else {"CANCELLED"}
+
+
+class HANDOFF_OT_swap_pick(bpy.types.Operator):
+    bl_idname = "handoff.swap_pick"
+    bl_label = "From the clicked part"
+    bl_description = "Take the material from the part you last clicked"
+    bl_options = {"REGISTER", "UNDO"}
+    which: bpy.props.EnumProperty(items=[("from", "Replace", ""), ("with", "With", "")])
+
+    def execute(self, context):
+        sc, obj = context.scene, context.active_object
+        mat, slot = clicked_material(obj)
+        if mat is None:
+            self.report({"ERROR"}, "Click a part that has a material first")
+            return {"CANCELLED"}
+        if self.which == "with":
+            sc.handoff_swap_with = mat
+            return {"FINISHED"}
+        if not len(sc.handoff_mats):
+            find_materials(sc)
+        base = _slot_origin(obj, slot)[0]
+        if _row(sc, base, "all") is None:
+            self.report({"ERROR"}, "That part is not one of the design's boards")
+            return {"CANCELLED"}
+        sc.handoff_swap_from = base
+        return {"FINISHED"}
+
+
+PART_LABEL = {"fronts": "Fronts", "boxes": "Drawer boxes", "carcass": "Cabinets"}
+
+
+def _draw_swap(layout, sc):
+    box = layout.box()
+    box.label(text="Swap a material", icon="FILE_REFRESH")
+    seen = set()
+    for base, name, board in dragged_materials(sc):
+        part = role_of(bpy.data.objects[board])
+        if (part, name) in seen or len(seen) >= 3:
+            continue
+        seen.add((part, name))
+        box.label(text=f"Dragged on: {name}", icon="BRUSH_DATA")
+        op = box.operator(HANDOFF_OT_swap_material.bl_idname, text=f"Use it on all {PART_LABEL[part].lower()}",
+                          icon="CHECKMARK")
+        op.part, op.new = part, name
+        row = _row(sc, base, "all")
+        op = box.operator(HANDOFF_OT_swap_material.bl_idname,
+                          text=f"Use it on every {row.label if row else material_label(base)}")
+        op.base, op.new = base, name
+    r = box.row(align=True)
+    r.prop(sc, "handoff_swap_with", text="With")
+    r.operator(HANDOFF_OT_swap_pick.bl_idname, text="", icon="EYEDROPPER").which = "with"
+    r = box.row(align=True)
+    r.enabled = sc.handoff_swap_with is not None
+    for part, label in PART_LABEL.items():
+        r.operator(HANDOFF_OT_swap_material.bl_idname, text=label).part = part
+    box.separator()
+    r = box.row(align=True)
+    r.prop(sc, "handoff_swap_from", text="Or replace")
+    r.operator(HANDOFF_OT_swap_pick.bl_idname, text="", icon="EYEDROPPER").which = "from"
+    r = box.row()
+    r.enabled = sc.handoff_swap_with is not None
+    r.operator(HANDOFF_OT_swap_material.bl_idname, text="Replace it everywhere")
+
+
 class HANDOFF_PT_materials(bpy.types.Panel):
     bl_label = "Materials"
     bl_space_type = "VIEW_3D"
@@ -4088,7 +4449,9 @@ class HANDOFF_PT_materials(bpy.types.Panel):
         col.operator(HANDOFF_OT_find_materials.bl_idname, icon="VIEWZOOM")
         if not len(sc.handoff_mats):
             col.label(text="Lists the design's materials and guesses a look for each.", icon="INFO")
+            col.label(text="Press it before you drag materials on.")
             return
+        _draw_swap(col, sc)
         col.template_list("HANDOFF_UL_materials", "", sc, "handoff_mats", sc, "handoff_mat_index", rows=4)
         if 0 <= sc.handoff_mat_index < len(sc.handoff_mats):
             row = sc.handoff_mats[sc.handoff_mat_index]
@@ -4556,6 +4919,7 @@ def apply_all(path, scene=None):
     scene, report["source"] = job_scene(scene)
     if not len(scene.handoff_mats) and not settings.get("looks"):
         find_materials(scene)  # first Apply on a new import: the woods its names point to
+    remember_materials(scene)
     if any(r.use != "keep" for r in scene.handoff_mats):
         report["materials"] = apply_material_picker(scene)  # the sidebar's choices, looks.json's among them
     elif settings.get("looks"):
@@ -4564,6 +4928,7 @@ def apply_all(path, scene=None):
     report["fronts"] = rig_fronts(settings, scene)
     report["hardware"] = apply_picker(scene)
     report["feet"] = place_feet_and_pins(scene)
+    section_refresh(scene)
     return report
 
 
@@ -4748,6 +5113,235 @@ class HANDOFF_OT_save_draft(bpy.types.Operator):
         return {"FINISHED"}
 
 
+# --------------------------------------------------------------------------------------------
+# Your own part as hardware: put it where one belongs, select it, and it is saved to your
+# hardware folder as that choice and used everywhere. Where you put it is the alignment.
+# --------------------------------------------------------------------------------------------
+
+OWN_KINDS = [("hinge", "Hinge", ""), ("plate", "Hinge plate", ""), ("under", "Undermount runner", ""),
+             ("runner cabinet", "Side runner: cabinet member", ""), ("runner middle", "Side runner: middle member", ""),
+             ("runner drawer", "Side runner: drawer member", ""), ("pull", "Pull", ""), ("knob", "Knob", "")]
+SET_ASIDE = "Handoff set aside"
+OWN_REACH = 0.15  # metres: how far from a spot the part may sit and still count as on it
+
+
+def own_parts(objects):
+    """The selected objects and everything under them that can be drawn, hardware of ours left out."""
+    found = []
+    for o in objects:
+        for c in [o, *o.children_recursive]:
+            if c not in found and stand_in(c) is None and not c.get("handoff_detail") and (
+                    c.type in ("MESH", "CURVE", "SURFACE", "META", "FONT")
+                    or c.type == "EMPTY" and c.instance_type == "COLLECTION" and c.instance_collection):
+                found.append(c)
+    return found
+
+
+def _points(o):
+    if o.type == "EMPTY":
+        off = o.instance_collection.instance_offset
+        return [o.matrix_world @ (c.matrix_world @ Vector(v) - off)
+                for c in o.instance_collection.all_objects if c.type == "MESH" for v in c.bound_box]
+    return [o.matrix_world @ Vector(v) for v in o.bound_box]
+
+
+def _spot_kind(obj):
+    """Which OWN_KINDS a placement is, else None."""
+    if obj.get("handoff_pull"):
+        return "knob" if " knob " in obj.name else "pull"
+    key = stand_in(obj)
+    if key is None or obj.get("handoff_detail"):
+        return None
+    kind = kind_of(key)
+    if kind == "runner":
+        return next((f"runner {m}" for m in ("cabinet", "middle", "drawer") if _kind(obj, f"slide_{m}")), None)
+    return kind if kind in ("hinge", "plate", "under") else None
+
+
+def nearest_spot(scene, parts, kind=None):
+    """(placement, distance) closest to the parts' middle, of `kind` or of any."""
+    pts = [p for o in parts for p in _points(o)]
+    if not pts:
+        return None, 0.0
+    centre = Vector([(min(p[i] for p in pts) + max(p[i] for p in pts)) / 2 for i in range(3)])
+    best, far = None, 1e9
+    for o in scene.objects:
+        got = _spot_kind(o)
+        if got is None or (kind and got != kind):
+            continue
+        world = _world_of(o)
+        if got.startswith(("under", "runner")):  # long: measure to the box, not to its origin
+            lo, hi = _local_box(o)
+            at = world.inverted_safe() @ centre
+            near = world @ Vector([min(max(at[i], lo[i]), hi[i]) for i in range(3)])
+        else:
+            near = world.translation
+        d = (near - centre).length
+        if d < far:
+            best, far = o, d
+    return best, far
+
+
+def _write_part(parts, frame, path):
+    """The parts, moved into `frame`, in a .blend of their own (a collection called "part")."""
+    # a name of its own: a second part loaded into one file would otherwise be renamed
+    coll = bpy.data.collections.new(os.path.splitext(os.path.basename(path))[0][-60:])
+    copies = []
+    try:
+        inverse = frame.inverted_safe()
+        for o in parts:
+            world = o.matrix_world.copy()
+            c = o.copy()
+            c.parent = None
+            c.constraints.clear()
+            c.animation_data_clear()
+            c.hide_render = c.hide_viewport = False
+            coll.objects.link(c)
+            c.matrix_world = inverse @ world
+            copies.append(c)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        bpy.data.libraries.write(path, {coll}, path_remap="ABSOLUTE", fake_user=True)
+        written = coll.name
+    finally:
+        for c in copies:
+            bpy.data.objects.remove(c, do_unlink=True)
+        bpy.data.collections.remove(coll)
+    return written
+
+
+def save_own_part(scene, objects, kind, name, stays=False):
+    """Makes `objects` the `kind` choice called `name` and puts it everywhere. Returns a message."""
+    name = name.strip()
+    parts = own_parts(objects)
+    if not name:
+        raise ValueError("Give it a name")
+    if not parts:
+        raise ValueError("Select your part first (not the hardware Handoff put on)")
+    bpy.context.view_layer.update()
+    spot, far = nearest_spot(scene, parts, kind)
+    label = dict((k, n) for k, n, _ in OWN_KINDS)[kind].lower()
+    if spot is None:
+        raise ValueError(f"No {label} on this job yet: press Put the hardware on first")
+    if far > OWN_REACH:
+        raise ValueError(f"Move your part onto a {label} first: the nearest one is {far * 1000:.0f} mm away")
+    main = kind.split()[0]
+    patterns = next(p for k, _, p in KINDS if k == main)
+    world = _world_of(spot)
+    at, turn, size = world.decompose()
+    if spot.get("handoff_pull"):
+        size = Vector((1, 1, 1))  # the stretch to this front's screw spacing is not part of the model
+    frame = Matrix.LocRotScale(at, turn, size)
+
+    folder = os.path.dirname(library_path())
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", f"{kind} {name}").strip("-").lower()
+    stamp = int(time.time() * 1000)
+    path = os.path.join(folder, "parts", f"{slug}-{stamp}.blend")
+    inside = _write_part(parts, frame, path)
+    entry = {"file": path, "collection": inside, "fit": "origin", "colors": "file"}
+    if main in ("hinge", "under", "runner") and spot.parent is not None:
+        # which side of its drawer or door it was drawn on, so the other side gets the mirror image
+        entry["hand"] = "+x"
+        entry["hand"] = "-x" if _hand(spot, entry) else "+x"
+    if spot.get("handoff_pull"):
+        entry["cc_mm"] = float(spot.get("handoff_cc", PULL_CC))
+
+    lib = load_library()
+    choice = lib["choices"][main].get(name)
+    if choice is None:  # whatever this choice does not replace stays as it looks now
+        table, base, pull, knob = picked_table(scene)
+        now = {main: pull if main == "pull" else knob} if main in ("pull", "knob") else \
+            {k: e for k, e in table.items() if k != "legrabox" and kind_of(k) == main}
+        choice = {"map": {k: _rel_entry(e, folder) for k, e in now.items() if e}}
+    own = choice.setdefault("own", [])
+    key = stand_in(spot)
+    if main in ("pull", "knob"):
+        targets = [main]
+    elif main == "plate":
+        targets = patterns
+    elif main == "hinge":
+        targets = patterns
+    else:  # a runner or undermount: this length, and every length that has no model of its own yet
+        pattern = f"HW slide {kind.split()[1]} *" if main == "runner" else patterns[0]
+        targets = [key] + ([] if pattern in own else [pattern])
+    for target in targets:
+        old = _abs_entry(choice["map"][target], folder) if target in own else None
+        if stays and main in ("hinge", "under"):
+            if old is None:  # nothing of yours rides with the front yet: an empty model does
+                empty = os.path.join(folder, "parts", f"nothing-{stamp}.blend")
+                old = {**entry, "file": empty, "collection": _write_part([], Matrix.Identity(4), empty)}
+            new = {**old, "stay": {"file": path, "collection": inside}}
+        else:
+            new = dict(entry)
+            if old and old.get("stay"):
+                new["stay"] = old["stay"]
+        choice["map"][target] = _rel_entry(new, folder)
+        if target not in own:
+            own.append(target)
+    lib["choices"][main][name] = choice
+    save_library(lib)
+
+    aside = bpy.data.collections.get(SET_ASIDE)
+    if aside is None:
+        aside = bpy.data.collections.new(SET_ASIDE)
+        scene.collection.children.link(aside)
+    for o in {c for o in objects for c in [o, *o.children_recursive]}:
+        if stand_in(o) is not None or o.get("handoff_detail"):
+            continue
+        for c in list(o.users_collection):
+            c.objects.unlink(o)
+        aside.objects.link(o)
+        o.hide_render = o.hide_viewport = True
+    setattr(scene.handoff_pick, main, "lib:" + name)
+    apply_picker(scene, kinds={main})
+    return f'"{name}" is your {label} now, saved in {folder}'
+
+
+_OWN_GUESS = []
+
+
+class HANDOFF_OT_own_part(bpy.types.Operator):
+    bl_idname = "handoff.own_part"
+    bl_label = "Use my selected part"
+    bl_description = ("Put your part where one belongs, select it and press this: it is saved to your "
+                      "hardware folder and used everywhere")
+    bl_options = {"REGISTER", "UNDO"}
+    kind: bpy.props.EnumProperty(name="It is a", items=OWN_KINDS)
+    name: bpy.props.StringProperty(name="Name")
+    rides: bpy.props.EnumProperty(name="When it opens", items=[
+        ("moves", "Rides with the door or drawer", ""), ("stays", "Stays on the cabinet", "")])
+
+    def invoke(self, context, event):
+        parts = own_parts(context.selected_objects)
+        if not parts:
+            self.report({"ERROR"}, "Select your part first")
+            return {"CANCELLED"}
+        context.view_layer.update()
+        spot, _ = nearest_spot(context.scene, parts)
+        if spot is not None:
+            self.kind = _spot_kind(spot)
+        self.rides = "stays" if self.kind == "under" else "moves"
+        top = context.active_object if context.active_object in context.selected_objects else parts[0]
+        self.name = _base_name(top.name)
+        return context.window_manager.invoke_props_dialog(self)
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.prop(self, "kind")
+        col.prop(self, "name")
+        if self.kind in ("hinge", "under"):
+            col.prop(self, "rides")
+
+    def execute(self, context):
+        try:
+            message = save_own_part(context.scene, list(context.selected_objects), self.kind, self.name,
+                                    self.rides == "stays")
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, message)
+        return {"FINISHED"}
+
+
 class HANDOFF_OT_delete_choice(bpy.types.Operator):
     bl_idname = "handoff.delete_choice"
     bl_label = "Delete choice"
@@ -4810,11 +5404,1739 @@ class HANDOFF_OT_make_default(bpy.types.Operator):
         return {"FINISHED"}
 
 
-CLASSES = (HANDOFF_OT_make_default, HANDOFF_OT_apply_looks, HANDOFF_OT_hardware, HANDOFF_OT_glass, HANDOFF_OT_fronts, HANDOFF_OT_all,
+# --------------------------------------------------------------------------------------------
+# A hinge added by hand: select a panel (a blind door exported without hinges, say), say which
+# side it hangs on, and it opens like any other door. Nothing is guessed about the side.
+# --------------------------------------------------------------------------------------------
+
+MANUAL_HINGE = "handoff_manual_hinge"
+
+
+def _face_normal(obj):
+    """The level direction through the panel's biggest face, or None for a panel lying flat."""
+    areas = {}
+    turn = obj.matrix_world.to_3x3().inverted_safe().transposed()
+    for p in obj.data.polygons:
+        n = (turn @ p.normal).normalized()
+        if n.x < -1e-4 or (abs(n.x) <= 1e-4 and n.y < 0):
+            n = -n
+        key = (round(n.x, 3), round(n.y, 3), round(n.z, 3))
+        areas[key] = areas.get(key, 0.0) + p.area
+    n = Vector(max(areas, key=areas.get))
+    if abs(n.z) > 0.2:
+        return None
+    n.z = 0
+    return n.normalized()
+
+
+def _world_points(obj):
+    return [obj.matrix_world @ v.co for v in obj.data.vertices]
+
+
+def _front_of(scene, door, n, along, box):
+    """Which way out of `door` is: away from the side that has the cabinet on it."""
+    (a0, a1), (z0, z1), (d0, d1) = box
+    mid = (d0 + d1) / 2
+    score = 0.0
+    for o in scene.objects:
+        if o.type != "MESH" or o == door or not o.visible_get() or not o.data.vertices:
+            continue
+        pts = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        a = [p.dot(along) for p in pts]
+        d = [p.dot(n) for p in pts]
+        z = [p.z for p in pts]
+        wide = _overlap(min(a), max(a), a0, a1)
+        high = _overlap(min(z), max(z), z0, z1)
+        if wide <= 0 or high <= 0:
+            continue
+        behind = _overlap(min(d), max(d), mid - 0.65, d0 - 0.002)
+        ahead = _overlap(min(d), max(d), d1 + 0.002, mid + 0.65)
+        score += (max(ahead, 0) - max(behind, 0)) * wide * high
+    return n if score < 0 else -n
+
+
+class _Unkeyed:
+    """The open control with its keys set aside, so values can be tried one after another."""
+
+    def __enter__(self):
+        self.ctrl = bpy.data.objects[CONTROL]
+        anim = self.ctrl.animation_data
+        self.action = anim.action if anim else None
+        self.slot = getattr(anim, "action_slot", None) if self.action else None
+        if self.action:
+            anim.action = None
+        self.at(0.0)
+        return self
+
+    def at(self, value):
+        self.ctrl["open"] = value
+        self.ctrl.update_tag()
+        bpy.context.view_layer.update()
+
+    def __exit__(self, *_):
+        self.at(0.0)
+        if self.action:
+            anim = self.ctrl.animation_data
+            anim.action = self.action
+            if self.slot is not None:
+                anim.action_slot = self.slot
+
+
+def _solid(o, pull=0.0):
+    """o's mesh in the world as a tree to test for overlaps, drawn in by `pull` metres all round
+    so that things which only touch don't count; with its bounds."""
+    lo = [min(c[i] for c in o.bound_box) for i in range(3)]
+    hi = [max(c[i] for c in o.bound_box) for i in range(3)]
+    mid = [(a + b) / 2 for a, b in zip(lo, hi)]
+    scale = o.matrix_world.to_scale()
+    k = [max(0.0, 1 - 2 * pull / ((b - a) * abs(s))) if (b - a) * abs(s) > 2 * pull else 0.5
+         for a, b, s in zip(lo, hi, scale)]
+    verts = [o.matrix_world @ Vector([m + (c - m) * f for c, m, f in zip(v.co, mid, k)]) for v in o.data.vertices]
+    if not verts or not o.data.polygons:
+        return None
+    bounds = [(min(p[i] for p in verts), max(p[i] for p in verts)) for i in range(3)]
+    return BVHTree.FromPolygons(verts, [p.vertices[:] for p in o.data.polygons]), bounds
+
+
+def check_collisions(scene, groups=None):
+    """Runs every opening front through its travel, one against everything else standing shut, and
+    returns {front's name: [what it runs into]}. Overlaps already there when shut don't count.
+    Hardware is left out: this looks for doors, drawers and boxes hitting the job itself."""
+    if bpy.data.objects.get(CONTROL) is None:
+        return {}
+    every = [o for o in scene.objects if o.type == "EMPTY" and o.get("handoff_rigged") and o.children
+             and not o.get("handoff_rig") and stand_in(o) is None]
+
+    table = SOURCES.get(source_of(scene), {})
+
+    def body(o):
+        if re.search(r"BORE|DADO|NOTCH", _part_name(o)) \
+                or any(_src_match(table, k, o) for k in ("hinge_cup", "hinge_stay", "runner_stay")):
+            return False  # hardware and drill marks the job draws itself
+        return o.type == "MESH" and o.visible_get() and stand_in(o) is None and not o.name.startswith("HW_") \
+            and not (o.parent is not None and stand_in(o.parent) is not None) \
+            and (not o.get("handoff_rig") or o.get("handoff_body")) and not o.get("handoff_part")
+
+    moving = {}
+    for g in every:
+        root = bpy.data.objects.get(g.get("handoff_motion", ""))
+        moving[g] = [o for o in (root or g).children_recursive if body(o)
+                     and not (o.parent is not None and o.parent.get("handoff_stays"))]
+    frame = scene.frame_current
+    hits = {}
+    with _Unkeyed() as ctrl:
+        still = {}
+        for o in scene.objects:
+            if body(o):
+                t = _solid(o)
+                if t:
+                    still[o] = t
+        picked = [g for g in every if groups is None or g in groups]
+        # what waits for a door moves with that door already open, not shut
+        ctrl.at(DOORS_FIRST)
+        opened = {}
+        for g in every:
+            if g.parent and g.parent.parent and g.parent.parent.get("handoff_when") == "first":
+                for o in moving[g]:
+                    t = _solid(o)
+                    if t:
+                        opened[o] = t
+        seen = {}
+        for step in range(21):
+            ctrl.at(step / 20)
+            for g in picked:
+                mine = set(moving[g])
+                around = {**still, **opened} if g.get("handoff_when") == "last" else still
+                for o in moving[g]:
+                    t = _solid(o, 0.002)
+                    if t is None:
+                        continue
+                    for other, (tree, bounds) in around.items():
+                        if other in mine or any(a1 < b0 or b1 < a0 for (a0, a1), (b0, b1) in zip(t[1], bounds)):
+                            continue
+                        key = (g.name, o.name, other.name)
+                        if step and key in seen:
+                            continue
+                        if t[0].overlap(tree):
+                            if step and step / 20 <= DOORS_FIRST and g.get("handoff_when") == "last":
+                                continue  # it hasn't set off yet
+                            if step == 0:
+                                seen[key] = "shut"  # there before anything moved
+                            else:
+                                seen[key] = "hit"
+                                hits.setdefault(g.name, set()).add(_base_name(other.name))
+    scene.frame_set(frame)
+    return {name: sorted(found) for name, found in hits.items()}
+
+
+def _hit_text(found):
+    if not found:
+        return ". Runs clear"
+    return f". Hits: {', '.join(found[:5])}" + (f" and {len(found) - 5} more" if len(found) > 5 else "")
+
+
+def _pocket(scene, g, out, inboard, edge):
+    """Makes a door hinged by hand a pocket door: once swung square to the front it slides back
+    into the cabinet, its hinges and plates riding with it (on the real thing, a carrier on
+    slides screwed to the pocket wall). The wall itself and its front piece are the cabinet's."""
+    ctrl = bpy.data.objects[CONTROL]
+    fixed = g.parent.parent
+    up = Vector((0, 0, 1))
+    names = [k.name for k in g.children if k.name.startswith("HW_")] + list(g.get("handoff_hinge_extra", []))
+    parts = {fixed} | {o for o in scene.objects
+                       if o.get("handoff_front") == g.name or any(o.name == k or o.name.startswith(k + " ") for k in names)}
+    with _Unkeyed() as tried:
+        return _fit_pocket(scene, g, out, inboard, edge, ctrl, tried, fixed, parts, up)
+
+
+KV_SIZES_IN = (12, 13, 14, 15, 16, 18, 20, 22, 24, 26, 28, 30)  # the 8091's lengths
+
+
+def _slide_length(door_wide, depth):
+    """Which length (inches): the smallest that hides the door (a slide conceals its size less 4 in)
+    among those the cabinet takes (its size plus 3/8 in of depth), else the longest it takes."""
+    fits = [s for s in KV_SIZES_IN if (s + 0.375) * 0.0254 <= depth + 0.001] or [KV_SIZES_IN[0]]
+    return next((s for s in fits if (s - 4) * 0.0254 >= door_wide), fits[-1])
+
+
+def _pocket_hardware(scene, g, out, inboard, kit):
+    """The slides, their wall channels and the shaft, as stand-ins the picker puts models on."""
+    carrier, wall, front, inch, z0, z1 = (kit[k] for k in ("carrier", "wall", "front", "inch", "z0", "z1"))
+    coll = bpy.data.collections["Handoff groups"]
+    high = z1 - z0
+    mm = round((inch + 0.125) * 25.4)
+    # centred on the hinge pair it carries (cups 70 and 294 mm in from the door's top and bottom)
+    at_z = 0.182 if high >= 0.64 else 0.12
+    spots = [("slide", mm, z0 + at_z, 0.0), ("slide", mm, z1 - at_z, 0.0)]
+    if high > 0.5:
+        spots.append(("shaft", round((high - 0.266) * 1000), (z0 + z1) / 2, 0.0))
+    used = [o.name for o in scene.objects]
+    base = 900
+    while any(re.match(rf"HW_pocket_\w+?_\d+_mm_{base}\d$", x) for x in used):
+        base += 1
+    names = []
+    for i, (what, size, z, _) in enumerate(spots):
+        at = inboard * wall + out * (front - 0.0048) + Vector((0, 0, z))
+        mk = _marker(scene, f"HW_pocket_{what}_{size}_mm_{base}{i}", coll, at, out, own=False)
+        if (mk.matrix_world.to_3x3() @ Vector((1, 0, 0))).dot(inboard) < 0:  # the wall is its +X
+            mk.matrix_world = mk.matrix_world @ Matrix.Scale(-1.0, 4, Vector((1, 0, 0)))
+        _reparent(mk, carrier)
+        names.append(mk.name)
+    g["handoff_hinge_extra"] = list(g.get("handoff_hinge_extra", [])) + names
+    bpy.context.view_layer.update()
+
+
+def _fit_pocket(scene, g, out, inboard, edge, ctrl, tried, fixed, parts, up):
+    def held(o):
+        o = o.parent
+        while o is not None:
+            if o in parts:
+                return True
+            o = o.parent
+        return False
+
+    base, carrier = _hinge_pair(scene, _base_name(g.name) + " carrier", fixed.parent,
+                                _frame(edge, -out, up))
+    for o in [o for o in parts if not held(o)]:
+        _reparent(o, carrier)
+    bpy.context.view_layer.update()
+
+    # how far in: swung square, the door must sit just inside the side it hangs on
+    panel = [c for c in g.children if c.type == "MESH"]
+    door = max(panel, key=lambda o: sorted(o.dimensions)[1] * sorted(o.dimensions)[2])
+    shut = _world_points(door)
+    front = max(p.dot(out) for p in shut)
+    lo_z, hi_z = min(p.z for p in shut), max(p.z for p in shut)
+    wide = max(p.dot(inboard) for p in shut) - min(p.dot(inboard) for p in shut)
+    hinge_at = edge.dot(inboard)
+    carried = set(base.children_recursive)
+
+    def boards():
+        for o in scene.objects:
+            if o.type == "MESH" and o not in carried and o.visible_get() and o.data.vertices:
+                pts = [o.matrix_world @ Vector(c) for o_ in (o,) for c in o_.bound_box]
+                a = [p.dot(inboard) for p in pts]
+                d = [p.dot(out) for p in pts]
+                z = [p.z for p in pts]
+                yield o, (min(a), max(a)), (min(z), max(z)), (min(d), max(d))
+
+    # the side: an upright board running back from the door, at its hinge edge
+    side = [(a[1], d[0]) for o, a, z, d in boards()
+            if a[1] - a[0] < 0.05 and d[1] - d[0] > 0.2 and _overlap(*z, lo_z, hi_z) > (hi_z - lo_z) * 0.5
+            and -0.03 < a[0] - hinge_at < 0.05 and d[0] < front - 0.2]  # an end panel may run proud of the door
+    inner = max(a for a, _ in side) if side else hinge_at + 0.019
+    tried.at(POCKET_SWUNG)
+    swung = _world_points(door)
+    shift = max(0.0, inner + 0.003 - min(p.dot(inboard) for p in swung))
+    reach = max(p.dot(out) for p in swung)
+    # how far back there is room: the cabinet's back (or the wall), else as far as the side runs
+    backs = [d[1] for o, a, z, d in boards()
+             if a[1] - a[0] > 0.2 and d[1] - d[0] < 0.2 and front - 0.9 < d[1] < front - 0.2
+             and _overlap(*a, hinge_at - 0.03, hinge_at + wide) > 0.01 and _overlap(*z, lo_z, hi_z) > (hi_z - lo_z) * 0.5]
+    rear = min(p.dot(out) for p in swung)
+    if backs:
+        stop = max(backs) + 0.005
+    elif side:
+        stop = min(d for _, d in side) + 0.02
+    else:
+        stop = rear - wide
+    front_edge = min(front - 0.019, max((d[1] for o, a, z, d in boards()
+                                         if a[1] - a[0] < 0.05 and d[1] - d[0] > 0.2 and _overlap(*z, lo_z, hi_z) > 0
+                                         and -0.03 < a[0] - hinge_at < 0.05 and d[1] < front + 0.001), default=front - 0.021))
+    inch = _slide_length(wide, front_edge - stop)
+    travel = max(0.0, min(reach - (front - 0.02), rear - stop, (inch - 4) * 0.0254))  # it conceals its size less 4 in
+    sticking = max(0.0, reach - travel - front)
+    x = base.matrix_world.to_3x3() @ Vector((1, 0, 0))
+
+    def drive(index, expr):
+        carrier.driver_remove("location", index)
+        d = carrier.driver_add("location", index).driver
+        d.type = "SCRIPTED"
+        v = d.variables.new()
+        v.name = "open"
+        v.type = "SINGLE_PROP"
+        v.targets[0].id = ctrl
+        v.targets[0].data_path = '["open"]'
+        d.expression = expr
+
+    across = shift * (1 if x.dot(inboard) > 0 else -1)
+    start = POCKET_SWUNG - 0.2
+    drive(0, f"{across:.6f} * min(1, max(0, (open - {start:.2f}) / 0.2))")
+    drive(1, f"{travel:.6f} * max(0, open - {POCKET_SWUNG}) / {1 - POCKET_SWUNG:.2f}")
+    base["handoff_carrier"] = True
+    bpy.context.view_layer.update()
+    # the pocket wall: an inch clear of the swung door (KV's pocket is the door plus 1 in), on the
+    # job's own partition where one stands about there
+    wall = max(p.dot(inboard) for p in swung) + shift + 0.0254
+    near = [a[0] for o, a, z, d in boards() if a[1] - a[0] < 0.05 and d[1] - d[0] > 0.2
+            and _overlap(*z, lo_z, hi_z) > (hi_z - lo_z) * 0.5 and abs(a[0] - wall) < 0.015]
+    wall = min(near, key=lambda a: abs(a - wall)) if near else wall
+    return {"slides_mm": round(travel * 1000), "sticks_out_mm": round(sticking * 1000),
+            "slide_in": inch,
+            "kit": {"carrier": carrier, "wall": wall, "front": front_edge, "inch": inch,
+                    "z0": lo_z, "z1": hi_z, "partition": bool(near)}}
+
+
+def add_hinge(scene, objects, side, pocket=False):
+    """Hangs the biggest panel of `objects` on its `side` ("left" or "right", as seen from the
+    front) with hinges and their plates; the other objects, and handles on its face, go with it."""
+    meshes = [o for o in objects if o.type == "MESH" and o.data.vertices]
+    if not meshes:
+        raise ValueError("Select the door panel first")
+    door = max(meshes, key=lambda o: sorted(o.dimensions)[1] * sorted(o.dimensions)[2])
+    p = door
+    while p is not None:
+        if p.get("handoff_rigged") or p.get("handoff_rig") or p.get(MANUAL_HINGE):
+            raise ValueError(f"{_base_name(door.name)} already opens")
+        p = p.parent
+    if SOURCES.get(source_of(scene)) and not any(o.get("handoff_source_group") for o in scene.objects):
+        raise ValueError("Run Apply everything first, then add the hinge")
+    n = _face_normal(door)
+    if n is None:
+        raise ValueError("That panel lies flat: only upright doors can be hinged by side")
+    ctrl = bpy.data.objects.get(CONTROL)
+    frame = scene.frame_current
+    if ctrl is not None:
+        scene.frame_set(scene.frame_start)  # everything shut while we measure
+    bpy.context.view_layer.update()
+    along = Vector((0, 0, 1)).cross(n).normalized()
+    pts = _world_points(door)
+    box = [(min(q.dot(v) for q in pts), max(q.dot(v) for q in pts)) for v in (along, Vector((0, 0, 1)), n)]
+    (a0, a1), (z0, z1), (d0, d1) = box
+    thick, wide, high = d1 - d0, a1 - a0, z1 - z0
+    if thick > 0.06 or wide < 0.08 or high < 0.08:
+        raise ValueError(f"{_base_name(door.name)} isn't a door-sized panel")
+    out = _front_of(scene, door, n, along, box)
+    right = (-out).cross(Vector((0, 0, 1))).normalized()
+    toward = right if side == "right" else -right  # toward the hinge edge
+    centre = along * ((a0 + a1) / 2) + Vector((0, 0, (z0 + z1) / 2)) + n * ((d0 + d1) / 2)
+    face = centre + out * (thick / 2)
+    riders = [o for o in meshes if o != door]
+    for o in scene.objects:
+        if o == door or o in riders or o.type != "MESH" or not o.visible_get() or max(o.dimensions) > 0.6:
+            continue
+        if o.parent is not None and (o.parent == door or o.parent.get("handoff_rig") or o.parent.get("handoff_source_group")):
+            continue
+        q = sum((o.matrix_world @ Vector(c) for c in o.bound_box), Vector()) / 8
+        rel = q - face
+        if abs(rel.dot(right)) < wide / 2 and abs(rel.z) < high / 2 and -0.001 < rel.dot(out) < 0.08:
+            riders.append(o)  # a handle on its face
+    members = [door] + [o for o in riders if o.parent not in [door] + riders]
+
+    coll = bpy.data.collections.get("Handoff groups") or bpy.data.collections.new("Handoff groups")
+    if coll.name not in scene.collection.children:
+        scene.collection.children.link(coll)
+    number = 1
+    while bpy.data.objects.get(f"Hinged door {number}"):
+        number += 1
+    home = door.parent
+    g = bpy.data.objects.new(f"Hinged door {number}", None)
+    coll.objects.link(g)
+    g.empty_display_size = 0.05
+    g.matrix_world = Matrix.Translation(centre)
+    g[MANUAL_HINGE] = True
+    if pocket:
+        g["handoff_pocket"] = True
+    bpy.context.view_layer.update()
+    if home is not None:
+        _reparent(g, home)
+        bpy.context.view_layer.update()
+    for m in members:
+        m["handoff_hinge_home"] = m.parent.name if m.parent else ""
+        _reparent(m, g)
+    inboard = -toward
+    edge = centre + toward * (wide / 2)
+    count = 2 if high <= 0.9 else 3 if high <= 1.6 else 4 if high <= 2.0 else 5
+    margin = min(0.1, high * 0.2)
+    lo_z, hi_z = z0 + margin, z1 - margin
+    used = [o.name for o in scene.objects]
+    base = 900
+    while any(x.startswith((f"HW_hinge_{base}", f"HW_hinge_plate_{base}")) for x in used):
+        base += 10
+    extra = []
+    heights = [lo_z + (hi_z - lo_z) * i / (count - 1) for i in range(count)]
+    if pocket:  # the slide kit's own: two on each slide, 70 and 294 mm in from the top and bottom
+        heights = [z0 + 0.07, z0 + 0.294, z1 - 0.294, z1 - 0.07] if high >= 0.64 else [z0 + 0.07, z1 - 0.07]
+        count = len(heights)
+    for i in range(count):
+        at = edge - out * (thick / 2) + inboard * 0.0225
+        at.z = heights[i]
+        mk = _marker(scene, f"HW_hinge_{base + i}", coll, at, out, own=False)
+        _reparent(mk, g)
+        pl = bpy.data.objects.new(f"HW_hinge_plate_{base + i}", None)
+        coll.objects.link(pl)
+        pl.empty_display_size = 0.02
+        pl.matrix_world = _frame(at - inboard * 0.0055 - out * 0.039, inboard, Vector((0, 0, 1)))
+        pl["handoff_source_marker"] = True
+        extra.append(pl.name)
+    g["handoff_hinge_extra"] = extra
+    bpy.context.view_layer.update()
+    apply_picker(scene, kinds=("hinge", "plate"))
+    if not g.get("handoff_rigged"):
+        rig_fronts(_looks_settings(scene)[0], scene)
+    report = {"door": _base_name(door.name), "group": g.name, "side": side, "hinges": count,
+              "moves_with_it": [m.name for m in members[1:]]}
+    if pocket:
+        scene.frame_set(scene.frame_start)
+        _phase(g.parent.parent, bpy.data.objects[CONTROL], "pocket")
+        fit = _pocket(scene, g, out, inboard, edge + out * (thick / 2) - out * thick)
+        scene.frame_set(scene.frame_start)
+        bpy.context.view_layer.update()
+        kit = fit.pop("kit")
+        _pocket_hardware(scene, g, out, inboard, kit)
+        fit["partition"] = kit["partition"]
+        apply_picker(scene, kinds=("pocket",))
+        report["pocket"] = fit
+    report["hits"] = check_collisions(scene, [g]).get(g.name, [])
+    scene.frame_set(frame)
+    return report
+
+
+# --------------------------------------------------------------------------------------------
+# More ways to open, picked by hand on a panel: pull-outs and lift flaps. All the
+# hardware here is our own simple shape, and the paths are close to the real ones, not copies of
+# any maker's linkage.
+# --------------------------------------------------------------------------------------------
+
+MOTIONS = [("slide", "Sliding doors", "Two doors on a top-running track (Slido F-Line21 12C): select both"),
+           ("rollout", "Trash pull-out", "The front and two bins run out on full-extension slides"),
+           ("file", "File drawer", "The front runs out with a box of hanging files"),
+           ("hk", "Flap up (HK top)", "The front tilts up 107 degrees on an arm each side"),
+           ("hks", "Small flap up (HK-S)", "A small, light front tilts up 107 degrees on a compact stay each side"),
+           ("hl", "Lift straight up (HL)", "The front rises straight up and stays parallel"),
+           ("hf", "Folding lift (HF)", "Two panels fold up together: select both"),
+           ("hs", "Up and over (HS)", "The front goes up and leans back over the cabinet")]
+STEPS = 41
+
+
+def _ease(t):
+    t = min(max(t, 0.0), 1.0)
+    return t * t * (3 - 2 * t)
+
+
+def _drive_curve(obj, path, index, ctrl, fn):
+    """obj.path[index] follows fn(open): the driver's own curve holds the points, so any path
+    works and nothing needs Python to run."""
+    obj.driver_remove(path, index)
+    fc = obj.driver_add(path, index)
+    for m in list(fc.modifiers):
+        fc.modifiers.remove(m)
+    d = fc.driver
+    d.type = "AVERAGE"
+    v = d.variables.new()
+    v.name = "open"
+    v.type = "SINGLE_PROP"
+    v.targets[0].id = ctrl
+    v.targets[0].data_path = '["open"]'
+    while len(fc.keyframe_points):  # a new driver comes with its own straight line
+        fc.keyframe_points.remove(fc.keyframe_points[0])
+    fc.keyframe_points.add(STEPS)
+    for i, k in enumerate(fc.keyframe_points):
+        u = i / (STEPS - 1)
+        k.co = (u, fn(u))
+        k.interpolation = "LINEAR"
+    fc.update()
+
+
+def _empty(scene, name, parent, at=(0.0, 0.0, 0.0), turn=None):
+    """A rig empty under `parent`, at `at` (metres, parent's frame)."""
+    o = bpy.data.objects.new(name, None)
+    o.empty_display_size = 0.03
+    o["handoff_rig"] = True
+    (parent.users_collection[0] if parent and parent.users_collection else scene.collection).objects.link(o)
+    o.parent = parent
+    o.location = at
+    if turn is not None:
+        o.rotation_euler = turn
+    return o
+
+
+def _part(scene, obj, parent):
+    """Puts a part built in mm (in `parent`'s frame) on the scene."""
+    obj["handoff_rig"] = True
+    (parent.users_collection[0] if parent.users_collection else scene.collection).objects.link(obj)
+    obj.parent = parent
+    return obj
+
+
+class _Panel:
+    """The panel picked and what's measured round it. Its frame: x to the right, y back into the
+    cabinet, z up; the origin at the middle of its top edge, on its back face."""
+
+    def __init__(self, scene, objects, what):
+        meshes = [o for o in objects if o.type == "MESH" and o.data.vertices]
+        if not meshes:
+            raise ValueError("Select the panel first")
+        big = sorted(meshes, key=lambda o: -(sorted(o.dimensions)[1] * sorted(o.dimensions)[2]))
+        door = big[0]
+        for o in meshes:
+            p = o
+            while p is not None:
+                if p.get("handoff_rigged") or p.get("handoff_rig") or p.get(MANUAL_HINGE):
+                    raise ValueError(f"{_base_name(o.name)} already opens")
+                p = p.parent
+        if SOURCES.get(source_of(scene)) and not any(o.get("handoff_source_group") for o in scene.objects):
+            raise ValueError(f"Run Apply everything first, then add the {what}")
+        n = _face_normal(door)
+        if n is None:
+            raise ValueError("That panel lies flat: pick an upright front")
+        up = Vector((0, 0, 1))
+        along = up.cross(n).normalized()
+
+        def span(o):
+            q = _world_points(o)
+            return [(min(p.dot(v) for p in q), max(p.dot(v) for p in q)) for v in (along, up, n)]
+
+        (a0, a1), (z0, z1), (d0, d1) = box = span(door)
+        if d1 - d0 > 0.06 or a1 - a0 < 0.08 or z1 - z0 < 0.08:
+            raise ValueError(f"{_base_name(door.name)} isn't a door-sized panel")
+        self.out = _front_of(scene, door, n, along, box)
+        self.right = (-self.out).cross(up).normalized()
+        self.thick, self.wide, self.high = d1 - d0, a1 - a0, z1 - z0
+        centre = along * ((a0 + a1) / 2) + up * ((z0 + z1) / 2) + n * ((d0 + d1) / 2)
+        self.centre = centre
+        self.world = _frame(centre + up * (self.high / 2) - self.out * (self.thick / 2), -self.out, up)
+        self.door = door
+        others = [o for o in meshes if o != door]
+        face = centre + self.out * (self.thick / 2)
+        for o in scene.objects:
+            if o == door or o in others or o.type != "MESH" or not o.visible_get() or max(o.dimensions) > 0.6:
+                continue
+            if o.parent is not None and (o.parent.get("handoff_rig") or o.parent.get("handoff_source_group")):
+                continue
+            rel = sum((o.matrix_world @ Vector(c) for c in o.bound_box), Vector()) / 8 - face
+            if abs(rel.dot(self.right)) < self.wide / 2 and abs(rel.z) < self.high / 2 and -0.001 < rel.dot(self.out) < 0.08:
+                others.append(o)  # a handle on its face
+        self.members = [door] + [o for o in others if o.parent not in [door] + others]
+
+    def boards(self, scene, skip):
+        """(object, its bounds in the panel's frame: x0, x1, y0, y1, z0, z1) for what stands still."""
+        inv = self.world.inverted()
+        for o in scene.objects:
+            if o.type != "MESH" or o in skip or not o.visible_get() or not o.data.vertices or o.get("handoff_rig"):
+                continue
+            q = [inv @ (o.matrix_world @ Vector(c)) for c in o.bound_box]
+            yield o, [f(p[i] for p in q) for i in range(3) for f in (min, max)]
+
+    def inside(self, scene):
+        """The room behind the front, in its frame: x0, x1, floor, ceiling, depth, and whether a
+        cabinet was found there."""
+        W, H = self.wide, self.high
+        lefts, rights, floors, ceils, backs, rears = [], [], [], [], [], []
+        for o, (x0, x1, y0, y1, z0, z1) in self.boards(scene, self.members):
+            dx, dy, dz = x1 - x0, y1 - y0, z1 - z0
+            if dx < 0.05 and dy > 0.2 and -0.05 < y0 < 0.15 and _overlap(z0, z1, -H, 0) > H * 0.5:
+                if -W / 2 - 0.7 < x1 <= -W / 2 + 0.1:
+                    lefts.append(x1)
+                    rears.append(y1)
+                elif W / 2 - 0.1 <= x0 < W / 2 + 0.7:
+                    rights.append(x0)
+                    rears.append(y1)
+            if dx > 0.2 and x0 < 0.05 and x1 > -0.05:
+                if dz < 0.05 and dy > 0.2 and -0.05 < y0 < 0.15:
+                    if -H - 0.04 < z1 < -H + 0.1:
+                        floors.append(z1)
+                    if -0.1 < z0 < 0.04:
+                        ceils.append(z0)
+                if dy < 0.05 and 0.15 < y0 < 0.9 and _overlap(z0, z1, -H, 0) > H * 0.5:
+                    backs.append(y0)
+        found = bool(lefts or rights or backs)
+        depth = min(backs) if backs else (max(rears) - 0.02 if rears else 0.55)
+        return (max(lefts) if lefts else -W / 2 + 0.019, min(rights) if rights else W / 2 - 0.019,
+                max(floors) if floors else -H + 0.019, min(ceils) if ceils else -0.019, depth, found)
+
+    def group(self, scene, name, home):
+        """The new group holding the panel, at its frame."""
+        coll = bpy.data.collections.get("Handoff groups") or bpy.data.collections.new("Handoff groups")
+        if coll.name not in scene.collection.children:
+            scene.collection.children.link(coll)
+        number = 1
+        while bpy.data.objects.get(f"{name} {number}"):
+            number += 1
+        g = _empty(scene, f"{name} {number}", None)
+        del g["handoff_rig"]
+        coll.objects.link(g) if g.name not in coll.objects else None
+        g[MANUAL_HINGE] = True
+        g["handoff_rigged"] = True
+        return g
+
+
+def _hold(obj, parent):
+    obj["handoff_hinge_home"] = obj.parent.name if obj.parent else ""
+    bpy.context.view_layer.update()
+    _reparent(obj, parent)
+
+
+def _slides(scene, fixed, moving, x0, x1, z, L, travel, ctrl):
+    """A plain full-extension slide each side: a channel on the cabinet, a middle that runs half
+    way and a member on what comes out. mm in, metres for `travel`."""
+    for x, s in ((x0, 1), (x1, -1)):
+        _part(scene, _box("slide cabinet", *sorted((x, x + s * 4)), 4, L, z, z + 45, "zinc"), fixed)
+        mid = _empty(scene, "slide middle move", fixed)
+        _drive_curve(mid, "location", 1, ctrl, lambda u: -travel / 2 * u)
+        _part(scene, _box("slide middle", *sorted((x + s * 4, x + s * 8)), 4, L, z + 8, z + 37, "bright zinc"), mid)
+        _part(scene, _box("slide member", *sorted((x + s * 8, x + s * 13)), 0, L - 6, z + 13, z + 32, "zinc"), moving)
+
+
+def _pull_out(scene, panel, kind, base, g, ctrl):
+    x0, x1, floor, ceil, depth, found = panel.inside(scene)
+    L = max(250, min(600, int((depth - 0.01) * 1000 / 50) * 50))
+    travel = L / 1000 * 0.95
+    moving = _empty(scene, g.name + " move", base)
+    _drive_curve(moving, "location", 1, ctrl, lambda u: -travel * u)
+    g.parent = moving
+    g.location = (0, 0, 0)
+    for m in panel.members:
+        _hold(m, g)
+    X0, X1, F, C = x0 * 1000, x1 * 1000, floor * 1000, ceil * 1000
+    inner0, inner1 = X0 + 13, X1 - 13
+    wide = inner1 - inner0
+    zs = max(F + 4, -panel.high * 1000 + 25)
+    _slides(scene, base, moving, X0, X1, zs, L, travel, ctrl)
+
+    def add(name, a0, a1, b0, b1, c0, c1, finish, bevel=0.8):
+        o = _part(scene, _box(name, a0, a1, b0, b1, c0, c1, finish, bevel), moving)
+        o["handoff_body"] = name.startswith(("bin", "file box"))
+        return o
+
+    if kind == "rollout":
+        deck = zs + 18
+        for a0, a1, b0, b1 in ((inner0, inner0 + 18, 2, L - 6), (inner1 - 18, inner1, 2, L - 6),
+                               (inner0 + 18, inner1 - 18, 2, 40), (inner0 + 18, inner1 - 18, L - 46, L - 6),
+                               (inner0 + 18, inner1 - 18, L / 2 - 20, L / 2 + 20)):
+            add("bin frame", a0, a1, b0, b1, deck - 6, deck + 6, "grey")
+        tall = max(150.0, min(480.0, C - deck - 45, max(panel.high * 1000 - 60, 150)))
+        each = (L - 60) / 2
+        for i, finish in enumerate(("caster core", "pale grey")):
+            b0 = 20 + i * (each + 12)
+            _part(scene, _tub("bin", inner0 + 24, inner1 - 24, b0, b0 + each, deck - 4, deck - 4 + tall, 22, finish),
+                  moving)["handoff_body"] = True
+    else:
+        box = max(150.0, min(270.0, C - zs - 40))
+        t = 12
+        add("file box bottom", inner0, inner1, 2, L - 8, zs + 10, zs + 10 + t, "white")
+        for a0, a1 in ((inner0, inner0 + t), (inner1 - t, inner1)):
+            add("file box side", a0, a1, 2, L - 8, zs + 10 + t, zs + 10 + box, "white")
+        add("file box back", inner0 + t, inner1 - t, L - 8 - t, L - 8, zs + 10 + t, zs + 10 + box, "white")
+        add("file box front", inner0 + t, inner1 - t, 2, 2 + t, zs + 10 + t, zs + 10 + box, "white")
+        rail = zs + 10 + box - 12
+        for a in (inner0 + t + 6, inner1 - t - 10):
+            add("file rail", a, a + 4, 2 + t, L - 8 - t, rail, rail + 8, "zinc", 0.4)
+        y, k = 45.0, 0
+        while y < L - 80:
+            low = zs + 10 + t + 6
+            _part(scene, _box("hanging file", inner0 + t + 12, inner1 - t - 16, y, y + 3, low, rail - 6,
+                              ("file green", "file manila")[k % 4 == 1], 0.6), moving)
+            add("file hanger", inner0 + t + 2, inner1 - t - 2, y, y + 2, rail - 8, rail - 3, "zinc", 0.3)
+            tab = inner0 + t + 30 + (k % 3) * max(0.0, wide - 160) / 3
+            add("file tab", tab, tab + 55, y - 0.5, y + 1.5, rail - 6, rail + 14, "white", 0.3)
+            y += 24 if k % 5 else 40
+            k += 1
+    return {"slides_mm": L, "cabinet_found": found}
+
+
+def _tub(name, x0, x1, y0, y1, z0, z1, r, finish):
+    """An open bin, mm: rounded, a little narrower at the bottom, with a floor and a lip."""
+    def ring(inset, z):
+        return [(x, y, z) for x, y in _round_rect(x0 + inset, x1 - inset, y0 + inset, y1 - inset, max(r - inset, 2))]
+
+    loops = [ring(14, z0), ring(0, z1 - 14), ring(-4, z1 - 12), ring(-4, z1), ring(3, z1), ring(17, z0 + 4)]
+    n = len(loops[0])
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    rows = [[bm.verts.new(p) for p in loop] for loop in loops]
+    for a, b in zip(rows, rows[1:]):
+        for k in range(n):
+            bm.faces.new((a[k], a[(k + 1) % n], b[(k + 1) % n], b[k]))
+    bm.faces.new(rows[0][::-1])
+    bm.faces.new(rows[-1])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(me)
+    bm.free()
+    me.transform(Matrix.Scale(0.001, 4))
+    me.materials.append(_finish_material(finish))
+    return bpy.data.objects.new(name, me)
+
+
+def _turn(y, z, a):
+    """(y, z) turned by `a`: up is positive for a front's bottom edge swinging out and up."""
+    return y * math.cos(a) + z * math.sin(a), -y * math.sin(a) + z * math.cos(a)
+
+
+def _lift_path(kind, H):
+    """u -> (y, z, a): where the front's frame goes (metres) and how far it tilts."""
+    if kind in ("hk", "hks"):
+        most = math.radians(107)
+
+        def path(u):  # about the top of its back face, then settling up and back once it's clear
+            s = _ease((u - 0.5) / 0.5)
+            return 0.015 * s, 0.03 * s, most * u
+    elif kind == "hl":
+        swing = math.radians(75)
+        R = (H + 0.01) / (2 * math.sin(swing))
+
+        def path(u):
+            f = -swing + 2 * swing * u
+            return -R * (math.cos(f) - math.cos(swing)), R * (math.sin(f) + math.sin(swing)), 0.0
+    else:  # hs
+
+        def path(u):
+            a = math.radians(60) * u
+            ey = -0.12 * math.sin(math.pi * u) - 0.05 * u
+            ez = -H + (H + 0.03) * math.sin(u * math.pi / 2)
+            if ez < 0:  # where the panel crosses the cabinet's top it must be out in front of it
+                ey = min(ey, ez * math.tan(a) - 0.004)
+            y, z = _turn(0.0, -H, a)
+            return ey - y, ez - z, a
+    return path
+
+
+def _arms(scene, base, ctrl, inside, shoulder, wrist, H, box=(-40, 130, -90, 55)):
+    """An arm each side from the cabinet to the front: two links with an elbow that opens as the
+    front goes. `wrist(u)`: the (y, z) on the front it holds, metres."""
+    sy, sz = shoulder
+    reach = max(math.hypot(wrist(i / 40)[0] - sy, wrist(i / 40)[1] - sz) for i in range(41))
+    link = reach * 0.54
+
+    def angles(u):
+        wy, wz = wrist(u)
+        dy, dz = wy - sy, wz - sz
+        d = min(math.hypot(dy, dz), 2 * link * 0.999)
+        way = math.atan2(dz, dy)
+        bend = math.acos(d / (2 * link))
+        one = way + bend  # the elbow stays above the line
+        ey, ez = sy + link * math.cos(one), sz + link * math.sin(one)
+        return one, math.atan2(wz - ez, wy - ey)
+
+    def unwrap(i):
+        last, out = None, []
+        for k in range(STEPS):
+            a = angles(k / (STEPS - 1))[i]
+            if last is not None:
+                a += 2 * math.pi * round((last - a) / (2 * math.pi))
+            out.append(a)
+            last = a
+        return lambda u: out[round(u * (STEPS - 1))]
+
+    a1, a2 = unwrap(0), unwrap(1)
+    x0, x1 = inside[0], inside[1]
+    L = link * 1000
+    for x, s in ((x0, 1), (x1, -1)):
+        X = x * 1000
+        _part(scene, _box("lift housing", *sorted((X, X + s * 32)), sy * 1000 + box[0], sy * 1000 + box[1],
+                          sz * 1000 + box[2], sz * 1000 + box[3], "pale grey", 6), base)
+        _part(scene, _cylinder("lift pivot", 13, X + s * 32, X + s * 41, "X", "zinc", (sy * 1000, sz * 1000)), base)
+        one = _empty(scene, "lift arm move", base, (x + s * 0.044, sy, sz), (a1(0), 0, 0))
+        _drive_curve(one, "rotation_euler", 0, ctrl, a1)
+        _part(scene, _box("lift arm", -4, 4, 0, L, -11, 11, "zinc", 2.5), one)
+        _part(scene, _cylinder("lift elbow", 10, -6, 9, "X", "caster core", (L, 0)), one)
+        two = _empty(scene, "lift forearm move", one, (0, link, 0), (a2(0) - a1(0), 0, 0))
+        _drive_curve(two, "rotation_euler", 0, ctrl, lambda u: a2(u) - a1(u))
+        _part(scene, _box("lift forearm", *sorted((s * 4, s * 11)), 0, L, -9, 9, "zinc", 2.5), two)
+        _part(scene, _cylinder("lift wrist", 9, -12, 12, "X", "caster core", (L, 0)), two)
+
+
+def _bracket(scene, holder, inside, y, z):
+    for x, s in ((inside[0], 1), (inside[1], -1)):
+        X = (x + s * 0.044) * 1000
+        _part(scene, _box("lift bracket", *sorted((X - s * 2, X + s * 14)), 0.2, 14, z * 1000 - 30, z * 1000 + 30, "zinc", 1.5),
+              holder)
+
+
+def _lift(scene, panel, kind, base, g, ctrl):
+    H = panel.high
+    inside = panel.inside(scene)
+    path = _lift_path(kind, H)
+    moving = _empty(scene, g.name + " move", base)
+    for i, name, at in ((1, "location", 0), (2, "location", 1)):
+        _drive_curve(moving, name, i, ctrl, lambda u, at=at: path(u)[at])
+    _drive_curve(moving, "rotation_euler", 0, ctrl, lambda u: -path(u)[2])
+    g.parent = moving
+    g.location = (0, 0, 0)
+    for m in panel.members:
+        _hold(m, g)
+    hold = 0.014  # the bracket's pin, just behind the front's back face
+    grip = -min(H * 0.45, 0.19) if kind != "hl" else -H * 0.55
+
+    def wrist(u):
+        y, z, a = path(u)
+        by, bz = _turn(hold, grip, a)
+        return y + by, z + bz
+
+    shoulder = (0.13, max(-H * 0.45, -0.17) if kind != "hl" else max(-H * 0.4, -0.2))
+    if kind == "hks":  # the compact one: a smaller box, higher and nearer the front
+        shoulder = (0.09, max(-H * 0.45, -0.11))
+        _arms(scene, base, ctrl, inside, shoulder, wrist, H, (-30, 80, -55, 35))
+    else:
+        _arms(scene, base, ctrl, inside, shoulder, wrist, H)
+    _bracket(scene, moving, inside, hold, grip)
+    end = path(1.0)
+    return {"opens_deg": round(math.degrees(end[2])), "rises_mm": round(end[1] * 1000), "cabinet_found": inside[5],
+            "out_of_range": (kind == "hks" and not 0.18 <= H <= 0.61) or (kind == "hk" and not 0.2 <= H <= 0.61)}
+
+
+def _fold_lift(scene, objects, ctrl):
+    meshes = [o for o in objects if o.type == "MESH" and o.data.vertices]
+    big = sorted(meshes, key=lambda o: -(sorted(o.dimensions)[1] * sorted(o.dimensions)[2]))[:2]
+    mid = [sum((o.matrix_world @ Vector(c) for c in o.bound_box), Vector()) / 8 for o in big]
+    if len(big) < 2 or abs(mid[0].z - mid[1].z) < 0.08:
+        raise ValueError("Select both panels, one above the other")
+    top, low = (big[0], big[1]) if mid[0].z > mid[1].z else (big[1], big[0])
+    rest = [o for o in meshes if o not in (top, low)]
+    upper = _Panel(scene, [top], "folding lift")
+    lower = _Panel(scene, [low], "folding lift")
+    if upper.out.dot(lower.out) < 0.99 or abs((upper.centre - lower.centre).dot(upper.right)) > upper.wide * 0.25:
+        raise ValueError("Those two panels don't sit one above the other")
+    for o in rest:
+        z = sum((o.matrix_world @ Vector(c) for c in o.bound_box), Vector()).z / 8
+        (upper if z > (mid[0].z + mid[1].z) / 2 else lower).members.append(o)
+    home = upper.door.parent
+    a, gap = upper.high, (upper.centre.z - upper.high / 2) - (lower.centre.z + lower.high / 2)
+    a += gap
+    b, t = lower.high, upper.thick
+    base = _empty(scene, _base_name(upper.door.name) + " lift", None)
+    g = upper.group(scene, "Folding lift", home)
+    base.parent = home
+    base.matrix_world = upper.world
+    bpy.context.view_layer.update()
+    most = math.radians(80) if b >= a else math.asin(b / a) * 0.95
+
+    def top_a(u):
+        return most * u
+
+    def low_a(u):  # the lower front's tilt in the world: its bottom edge goes nearly straight up
+        return -math.asin(min(1.0, max(-1.0, (a * math.sin(top_a(u)) - 0.04 * u) / b)))
+
+    top_move = _empty(scene, g.name + " move", base, (0, -t, 0))  # turns about its front top edge
+    _drive_curve(top_move, "rotation_euler", 0, ctrl, lambda u: -top_a(u))
+    g.parent = top_move
+    g.location = (0, t, 0)
+    fold = _empty(scene, g.name + " fold", top_move, (0, 0, -a))
+    _drive_curve(fold, "rotation_euler", 0, ctrl, lambda u: top_a(u) - low_a(u))
+    bpy.context.view_layer.update()
+    for m in upper.members:
+        _hold(m, g)
+    for m in lower.members:
+        _hold(m, fold)
+    inside = upper.inside(scene)
+
+    def wrist(u):
+        y, z = _turn(t + 0.014, -a * 0.55, top_a(u))
+        return y - t, z
+
+    _arms(scene, base, ctrl, inside, (0.13, -min(a, 0.2)), wrist, a)
+    _bracket(scene, top_move, inside, t + 0.014, -a * 0.55)
+    return base, g, {"opens_deg": round(math.degrees(most)), "cabinet_found": inside[5]}
+
+
+def _sliding(scene, objects, ctrl):
+    """Two doors on two tracks: the front one runs across the back one. Returns (base, group, report)."""
+    meshes = [o for o in objects if o.type == "MESH" and o.data.vertices]
+    big = sorted(meshes, key=lambda o: -(sorted(o.dimensions)[1] * sorted(o.dimensions)[2]))[:2]
+    if len(big) < 2:
+        raise ValueError("Select both sliding doors")
+    a, b = (_Panel(scene, [o], "sliding doors") for o in big)
+    out, right = a.out, a.right
+    if out.dot(b.out) < 0.99 or abs(a.centre.z - b.centre.z) > min(a.high, b.high) * 0.25 \
+            or abs((a.centre - b.centre).dot(right)) < min(a.wide, b.wide) * 0.5:
+        raise ValueError("Those two panels aren't doors side by side")
+    for o in meshes:
+        if o not in big:
+            q = sum((o.matrix_world @ Vector(c) for c in o.bound_box), Vector()) / 8
+            min((a, b), key=lambda p: abs((q - p.centre).dot(right))).members.append(o)
+    # the one nearer you runs in front; two in one plane: the right-hand one does
+    step = (a.centre - b.centre).dot(out)
+    if abs(step) < min(a.thick, b.thick) * 0.9:
+        front, rear = (a, b) if (a.centre - b.centre).dot(right) > 0 else (b, a)
+    else:
+        front, rear = (a, b) if step > 0 else (b, a)
+    warns = []
+    moved = 0.0
+    apart = (front.centre - rear.centre).dot(out)
+    want = (front.thick + rear.thick) / 2 + (0.007 if front.thick > 0.0175 else 0.010)
+    if apart < want - 0.003:  # not on two tracks: the back door steps back onto its own
+        moved = want - apart
+        for m in rear.members:
+            m["handoff_home_world"] = [v for row in m.matrix_world for v in row]
+            m.matrix_world = Matrix.Translation(-out * moved) @ m.matrix_world
+        bpy.context.view_layer.update()
+        rear.centre = rear.centre - out * moved
+    travel = (rear.centre - front.centre).dot(right)
+    for p in (front, rear):
+        name = _base_name(p.door.name)
+        kg = p.thick * p.wide * p.high * 650  # plywood or chipboard
+        if not 0.0158 <= p.thick <= 0.0192:
+            warns.append(f"{name} is {p.thick * 1000:.0f} mm thick (16 to 19)")
+        if p.wide > 1.0:
+            warns.append(f"{name} is {p.wide * 1000:.0f} mm wide (1000 at most)")
+        if p.wide < 0.515:
+            warns.append(f"{name} is narrower than 515 mm, too narrow for two soft closes")
+        if not 6 <= kg <= 12:
+            warns.append(f"{name} is about {kg:.0f} kg (6 to 12)")
+    x0, x1, floor, ceil, depth, found = front.inside(scene)
+
+    home = front.door.parent
+    base = _empty(scene, _base_name(front.door.name) + " sliding", None)
+    g = front.group(scene, "Sliding door", home)
+    base.parent = home
+    base.matrix_world = front.world
+    bpy.context.view_layer.update()
+    moving = _empty(scene, g.name + " move", base)
+    _drive_curve(moving, "location", 0, ctrl, lambda u: travel * _ease(u))
+    g.parent = moving
+    g.location = (0, 0, 0)
+    for m in front.members:
+        _hold(m, g)
+    holder = _empty(scene, g.name + " back door", base)
+    holder["handoff_stays"] = True
+    holder["handoff_group"] = g.name
+    bpy.context.view_layer.update()
+    for m in rear.members:
+        _hold(m, holder)
+
+    coll = bpy.data.collections["Handoff groups"]
+    used = [o.name for o in scene.objects]
+    n = 900
+    while any(re.match(rf"HW_slider_\w+?_\d+_mm_{n}\d$", x) or re.match(rf"HW_slider_\w+?_{n}\d$", x) for x in used):
+        n += 1
+    count = [0]
+
+    def put(what, at, parent):
+        mk = _marker(scene, f"HW_slider_{what}_{n}{count[0]}", coll, at, out, own=False)
+        _reparent(mk, parent)
+        count[0] += 1
+
+    up = Vector((0, 0, 1))
+    spans = []
+    for p, parent in ((front, g), (rear, holder)):
+        c = p.centre.dot(right)
+        spans.append((c - p.wide / 2, c + p.wide / 2))
+        for s in (-1, 1):
+            at = p.centre + right * (s * (p.wide / 2 - 0.05)) - out * (p.thick / 2) + up * (p.high / 2)
+            put("gear", at, parent)
+    left, rite = min(v[0] for v in spans), max(v[1] for v in spans)
+    length = round((rite - left) * 1000)
+    # the fixed guide stands where the doors lap (or meet), so the front one never leaves it
+    mid = (max(v[0] for v in spans) + min(v[1] for v in spans)) / 2
+    for p in (front, rear):
+        at = p.centre + right * (left - p.centre.dot(right)) + up * (p.high / 2 + 0.005)
+        put(f"track_{length}_mm", at, base)
+        inside = min(max(mid, p.centre.dot(right) - p.wide / 2 + 0.02), p.centre.dot(right) + p.wide / 2 - 0.02)
+        put("guide", p.centre + right * (inside - p.centre.dot(right)) - up * (p.high / 2), base)
+    bpy.context.view_layer.update()
+    return base, g, {"cabinet_found": found, "slides_mm": round(abs(travel) * 1000),
+                     "moved_back_mm": round(moved * 1000), "warnings": warns}
+
+
+def add_motion(scene, objects, kind):
+    """Gives the picked panel one of MOTIONS."""
+    ctrl = bpy.data.objects.get(CONTROL)
+    if ctrl is None:
+        settings = _looks_settings(scene)[0]
+        ctrl = _control(scene, settings.get("fronts", {}).get("frames", [1, 40, 80, 120]))
+    frame = scene.frame_current
+    scene.frame_set(scene.frame_start)
+    bpy.context.view_layer.update()
+    try:
+        if kind == "slide":
+            base, g, report = _sliding(scene, objects, ctrl)
+        elif kind == "hf":
+            base, g, report = _fold_lift(scene, objects, ctrl)
+        else:
+            what = dict((k, n) for k, n, _ in MOTIONS)[kind]
+            panel = _Panel(scene, objects, what)
+            home = panel.door.parent
+            base = _empty(scene, _base_name(panel.door.name) + (" pull-out" if kind in ("rollout", "file") else " lift"), None)
+            g = panel.group(scene, {"rollout": "Pull-out", "file": "File drawer"}.get(kind, "Lift"), home)
+            base.parent = home
+            base.matrix_world = panel.world
+            bpy.context.view_layer.update()
+            report = (_pull_out if kind in ("rollout", "file") else _lift)(scene, panel, kind, base, g, ctrl)
+        g["handoff_motion"] = base.name
+        _finishes([o for o in base.children_recursive if o.type == "MESH" and o.get("handoff_rig")])
+        bpy.context.view_layer.update()
+        if kind == "slide":
+            apply_picker(scene, kinds=("slider",))
+        return dict(report, group=g.name, kind=kind, hits=check_collisions(scene, [g]).get(g.name, []))
+    finally:
+        scene.frame_set(frame)
+
+
+def _manual_group(obj):
+    while obj is not None:
+        if obj.get(MANUAL_HINGE):
+            return obj
+        if obj.get("handoff_group"):  # the sliding pair's back door hangs beside its group
+            return bpy.data.objects.get(obj["handoff_group"])
+        obj = obj.parent
+    return None
+
+
+def remove_hinge(scene, objects):
+    """Puts doors hinged by hand back as they were: shut, fixed, their hinges gone."""
+    groups = {g.name: g for g in map(_manual_group, objects) if g is not None}
+    if not groups:
+        raise ValueError("Select a door you added a hinge to")
+    ctrl = bpy.data.objects.get(CONTROL)
+    frame = scene.frame_current
+    if ctrl is not None:
+        scene.frame_set(scene.frame_start)
+    bpy.context.view_layer.update()
+    for g in groups.values():
+        fixed = g.parent.parent if g.get("handoff_rigged") else None
+        members = [c for c in g.children_recursive if c.get("handoff_hinge_home") is not None]
+        if g.get("handoff_motion"):  # a pull-out or lift: its members may hang lower down
+            under = bpy.data.objects[g["handoff_motion"]]
+            members = [c for c in under.children_recursive if c.get("handoff_hinge_home") is not None]
+            fixed = under
+        for m in members:
+            home = bpy.data.objects.get(m["handoff_hinge_home"]) if m["handoff_hinge_home"] else None
+            _reparent(m, home)
+            del m["handoff_hinge_home"]
+            if m.get("handoff_home_world"):  # a sliding door stepped back onto its own track
+                w = list(m["handoff_home_world"])
+                m.matrix_world = Matrix([w[i:i + 4] for i in range(0, 16, 4)])
+                del m["handoff_home_world"]
+        root = fixed or g
+        if fixed is not None and not g.get("handoff_motion") and fixed.parent is not None and fixed.parent.parent is not None \
+                and fixed.parent.parent.get("handoff_carrier"):
+            root = fixed.parent.parent
+        gone = {root, g} | set(root.children_recursive)
+        names = [o.name for o in gone if o.name.startswith("HW_")] + list(g.get("handoff_hinge_extra", []))
+        for o in scene.objects:
+            if o.get("handoff_front") == g.name or any(o.name == k or o.name.startswith(k + " ") for k in names):
+                gone.add(o)
+        for o in gone:
+            bpy.data.objects.remove(o, do_unlink=True)
+    bpy.context.view_layer.update()
+    scene.frame_set(frame)
+    return len(groups)
+
+
+class HANDOFF_OT_add_hinge(bpy.types.Operator):
+    bl_idname = "handoff.add_hinge"
+    bl_label = "Add hinge"
+    bl_description = "Make the selected panel an opening door, hinged on this side as you face it"
+    bl_options = {"REGISTER", "UNDO"}
+    side: bpy.props.EnumProperty(name="Side", items=[("left", "Left", "Hinged on the left"),
+                                                     ("right", "Right", "Hinged on the right")])
+    pocket: bpy.props.BoolProperty(name="Pocket door", description="Swings open, then slides back into the cabinet",
+                                   default=False, options={"SKIP_SAVE"})
+
+    def execute(self, context):
+        try:
+            r = add_hinge(context.scene, list(context.selected_objects), self.side, self.pocket)
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        said = f"{r['door']}: {r['hinges']} hinges on the {r['side']}"
+        if self.pocket:
+            p = r["pocket"]
+            said += f", slides in {p['slides_mm']} mm on {p['slide_in']} in slides"
+            if p["sticks_out_mm"] > 40:
+                said += f", sticks out {p['sticks_out_mm']} mm"
+        self.report({"WARNING"} if r["hits"] else {"INFO"}, said + _hit_text(r["hits"]))
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_add_motion(bpy.types.Operator):
+    bl_idname = "handoff.add_motion"
+    bl_label = "Add motion"
+    bl_options = {"REGISTER", "UNDO"}
+    kind: bpy.props.EnumProperty(name="Motion", items=MOTIONS)
+
+    @classmethod
+    def description(cls, context, properties):
+        return dict((k, d) for k, _, d in MOTIONS)[properties.kind]
+
+    def execute(self, context):
+        try:
+            r = add_motion(context.scene, list(context.selected_objects), self.kind)
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        said = dict((k, n) for k, n, _ in MOTIONS)[self.kind]
+        if self.kind == "slide":
+            said += f": the front door runs {r['slides_mm']} mm"
+            if r["moved_back_mm"]:
+                said += f", the back one moved in {r['moved_back_mm']} mm onto its own track"
+            if r["warnings"]:
+                said += ". " + "; ".join(r["warnings"])
+        if not r["cabinet_found"]:
+            said += ": no cabinet found behind it, so it was sized from the front"
+        if r.get("out_of_range"):
+            said += ": this front is taller or shorter than that lift takes (about 200 to 600 mm)"
+        self.report({"WARNING"} if r["hits"] or r.get("out_of_range") or r.get("warnings") else {"INFO"},
+                    said + _hit_text(r["hits"]))
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_check_collisions(bpy.types.Operator):
+    bl_idname = "handoff.check_collisions"
+    bl_label = "Check for collisions"
+    bl_description = "Run every front through its travel and select the ones that hit something"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        found = check_collisions(context.scene)
+        for o in context.selected_objects:
+            o.select_set(False)
+        lines = []
+        for name, hits in sorted(found.items()):
+            g = context.scene.objects[name]
+            fronts = [o for o in g.children_recursive if o.type == "MESH" and stand_in(o) is None and o.visible_get()]
+            for o in fronts:
+                o.select_set(True)
+            front = max(fronts, key=lambda o: o.dimensions.length, default=g)
+            lines.append(f"{_base_name(front.name)} ({name}){_hit_text(hits)}")
+        for line in lines:
+            self.report({"INFO"}, line)
+        text = bpy.data.texts.get("Handoff collisions") or bpy.data.texts.new("Handoff collisions")
+        text.clear()
+        text.write("\n".join(lines) or "Every front runs clear.")
+        self.report({"WARNING"} if lines else {"INFO"},
+                    f"{len(lines)} fronts hit something (selected; list in the text \"Handoff collisions\")"
+                    if lines else "Every front runs clear")
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_remove_hinge(bpy.types.Operator):
+    bl_idname = "handoff.remove_hinge"
+    bl_label = "Back to fixed"
+    bl_description = "Take off a hinge you added: the panel stays shut and fixed again"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        try:
+            count = remove_hinge(context.scene, list(context.selected_objects))
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, f"{count} back to fixed")
+        return {"FINISHED"}
+
+
+# --------------------------------------------------------------------------------------------
+# A charging outlet in a drawer: a slim unit on the drawer box's back, its box sticking out
+# behind, and a two-link arm that carries the cord as the drawer runs. Our own simple shape, to
+# the published sizes of a slim in-drawer outlet (cover 182 x 64 x 7.5, box 49 deep, arm 76 high,
+# 42 in cord). No maker's mark or CAD.
+# --------------------------------------------------------------------------------------------
+
+OUTLET = "handoff_outlet"
+OUTLET_FINISHES = [("white", "White", ""), ("black plastic", "Black", ""), ("stainless steel", "Stainless", "")]
+OUTLET_ARM = 0.303          # each link of the cord arm, pin to pin (m)
+OUTLET_PIVOT = (-80.0, 56.0)  # where both links start, mm from the cover's middle: across, back
+
+
+def _tube(name, points, r, finish, segments=10):
+    """A round cord through `points` (mm)."""
+    pts = [Vector(p) for p in points]
+    path = []
+    for i in range(len(pts) - 1):
+        a, b, c, d = pts[max(i - 1, 0)], pts[i], pts[i + 1], pts[min(i + 2, len(pts) - 1)]
+        for k in range(8):
+            t = k / 8
+            path.append(0.5 * ((2 * b) + (c - a) * t + (2 * a - 5 * b + 4 * c - d) * t * t
+                               + (3 * b - a - 3 * c + d) * t ** 3))
+    path.append(pts[-1])
+    me = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    rings, side = [], None
+    for i, p in enumerate(path):
+        way = (path[min(i + 1, len(path) - 1)] - path[max(i - 1, 0)]).normalized()
+        if side is None:
+            side = way.orthogonal()
+        side = (side - way * side.dot(way)).normalized()
+        other = way.cross(side)
+        rings.append([bm.verts.new((p + side * (r * math.cos(2 * math.pi * k / segments))
+                                    + other * (r * math.sin(2 * math.pi * k / segments))) * 0.001)
+                      for k in range(segments)])
+    for a, b in zip(rings, rings[1:]):
+        for k in range(segments):
+            bm.faces.new((a[k], a[(k + 1) % segments], b[(k + 1) % segments], b[k])).smooth = True
+    bm.faces.new(rings[0][::-1])
+    bm.faces.new(rings[-1])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(me)
+    bm.free()
+    me.materials.append(_finish_material(finish))
+    return bpy.data.objects.new(name, me)
+
+
+def _outlet_face(finish):
+    """The cover, its two receptacles and the box behind, mm: x 0 the cover's middle, y 0 the face
+    of the drawer back it sits on (-Y into the drawer), z 0 the cover's middle height."""
+    dark = "black"
+    lines = "pale grey" if finish == "black plastic" else "dark grey"
+    parts = [_box("outlet cover", -91, 91, -7.5, 0, -32, 32, finish, 2.0),
+             _box("outlet insert shadow", -40.5, 28.5, -7.9, -7.0, -18, 18, dark, 0.3),
+             _box("outlet insert", -39.5, 27.5, -8.8, -7.0, -17, 17,
+                  "caster core" if finish == "black plastic" else finish, 0.8)]
+    for cx, turn in ((-22.5, 1), (10.5, 1)):  # two receptacles side by side, both turned a quarter
+        parts.append(_box("outlet slot", cx - 5.5, cx + 2.5, -9.0, -8.5, 5.2, 7.0, dark, 0.1))
+        parts.append(_box("outlet slot", cx - 4.5, cx + 2.5, -9.0, -8.5, -7.0, -5.2, dark, 0.1))
+        parts.append(_cylinder("outlet ground", 2.6, -9.0, -8.5, "Y", dark, at=(cx + 9.5 * turn, 0), segments=20))
+    parts += [_hex_screw(f"outlet screw {k}", -7.5, "zinc", at=(x, 0), r=3.6, h=1.2, socket=2.2,
+                         drive="cross", axis="Y", sign=-1.0) for k, x in enumerate((-55.0, 43.0))]
+    parts.append(_cylinder("outlet sensor", 3.4, -8.4, -7.0, "Y", lines, at=(65, 0), segments=24))
+    for k, (z, half) in enumerate(((11, 5), (7.5, 9), (-7.5, 9), (-11, 5))):
+        parts.append(_box(f"outlet vent {k}", 65 - half, 65 + half, -7.8, -7.2, z - 0.8, z + 0.8, dark, 0.1))
+    for k in (-3.6, 3.6):
+        parts.append(_box("outlet vent side", 65 + k * 3.0 - 3, 65 + k * 3.0 + 3, -7.8, -7.2, -0.8, 0.8, dark, 0.1))
+    parts.append(_box("outlet box", -63, 76, 0, 49, -28, 28, "dark grey", 3.0))
+    parts += [_box("outlet box vent", x, x + 22, 48.8, 49.3, z, z + 1.8, dark, 0.1)
+              for x in (-42, 33) for z in range(-12, 13, 4)]
+    return parts
+
+
+def _outlet_drawer(objects):
+    for o in objects:
+        while o is not None:
+            if o.get(OUTLET):
+                o = bpy.data.objects.get(o[OUTLET])
+                if o is not None:
+                    return o
+                break
+            if "handoff_travel" in o:
+                return o
+            o = o.parent
+    raise ValueError("Select a drawer that opens (run Apply everything first)")
+
+
+def _bounds_in(inv, o):
+    q = [inv @ (o.matrix_world @ Vector(c)) for c in o.bound_box]
+    return [f(p[i] for p in q) for i in range(3) for f in (min, max)]
+
+
+def _outlet_type(wide, high):
+    """Which of the four drawer types the maker's guide gives this box (mm), or None."""
+    for name, w, h in (("vertical", 8, 13), ("shallow", 15, 3), ("tall", 13, 4), ("narrow", 9, 4)):
+        if wide >= w * 25.4 - 0.5 and high >= h * 25.4 - 0.5:
+            return name
+    return None
+
+
+def remove_outlet(scene, objects):
+    g = _outlet_drawer(objects)
+    gone = [o for o in bpy.data.objects if o.get(OUTLET) == g.name]
+    for o in gone:
+        bpy.data.objects.remove(o, do_unlink=True)
+    return len(gone)
+
+
+def add_outlet(scene, objects, finish="white"):
+    """Puts a charging outlet on the back of the selected drawer's box, its cord arm running."""
+    scene, _ = job_scene(scene)
+    ctrl = bpy.data.objects.get(CONTROL)
+    g = _outlet_drawer(objects)
+    if ctrl is None or g.parent is None or g.parent.parent is None:
+        raise ValueError("Run Apply everything first, then add the outlet")
+    frame = scene.frame_current
+    with _Unkeyed():
+        out = Vector(g["handoff_out"])
+        out.z = 0
+        out.normalize()
+        fixed = g.parent.parent
+        world = _frame(g.matrix_world.translation, -out, Vector((0, 0, 1)))
+        inv = world.inverted()
+        meshes = [o for o in g.children_recursive if o.type == "MESH" and o.data.vertices and o.visible_get()
+                  and stand_in(o) is None and not o.get("handoff_rig") and not o.get(OUTLET)
+                  and not (o.parent is not None and stand_in(o.parent) is not None)]
+        parts = [_bounds_in(inv, o) for o in meshes]
+        if not parts:
+            raise ValueError("That drawer has no boards to put an outlet on")
+        front = min(b[2] for b in parts)
+        backs = [b for b in parts if b[3] - b[2] < 0.04 and b[1] - b[0] > 0.12 and b[5] - b[4] > 0.04
+                 and b[2] > front + 0.15]
+        if backs:
+            back = max(backs, key=lambda b: b[2])
+            y_in, y_out = back[2], back[3]
+            x0, x1, floor, top = back[0], back[1], back[4], back[5]
+            lefts = [b for b in parts if b[1] - b[0] < 0.04 and b[3] - b[2] > 0.2 and b[1] < (x0 + x1) / 2]
+            rights = [b for b in parts if b[1] - b[0] < 0.04 and b[3] - b[2] > 0.2 and b[0] > (x0 + x1) / 2]
+            wide = ((max(b[1] for b in rights) if rights else x1 + 0.012)
+                    - (min(b[0] for b in lefts) if lefts else x0 - 0.012))
+            floors = [b[5] for b in parts if b[5] - b[4] < 0.03 and b[3] - b[2] > 0.2 and b[1] - b[0] > 0.12
+                      and b[5] < top - 0.02]
+            floor = max(floors) if floors else floor + 0.018
+        else:  # the box came in as one piece
+            box = max(parts, key=lambda b: b[3] - b[2])
+            y_in, y_out = box[3] - 0.016, box[3]
+            x0, x1, floor, top = box[0] + 0.016, box[1] - 0.016, box[4] + 0.018, box[5]
+            wide = box[1] - box[0]
+        high = top - floor
+        if x1 - x0 < 0.19 or high < 0.066:
+            raise ValueError(f"Too small: the cover is 182 x 64 mm and this box has "
+                             f"{(x1 - x0) * 1000:.0f} x {high * 1000:.0f} mm on its back")
+        remove_outlet(scene, [g])
+        travel = g["handoff_travel"]
+        kind = _outlet_type(wide * 1000, high * 1000)
+        warns = []
+        if kind is None:
+            warns.append(f"box {wide / 0.0254:.1f} in wide x {high / 0.0254:.1f} in inside is under the guide's sizes")
+        elif kind == "narrow":
+            warns.append("narrow drawer: the guide has a channel cut in the cabinet side for the arm (not cut here)")
+
+        cx = (x0 + x1) / 2
+        z = floor + min(max(high / 2, 0.033), 0.06)
+        z = min(z, top - 0.033)
+        unit = world @ Matrix.Translation((cx, y_in, z))
+
+        # what stands still around it
+        mine = set(g.children_recursive)
+        still = [_bounds_in(unit.inverted(), o) for o in scene.objects
+                 if o.type == "MESH" and o not in mine and o.visible_get() and o.data.vertices
+                 and not o.get("handoff_rig") and not o.get(OUTLET) and stand_in(o) is None]
+        px, py = OUTLET_PIVOT[0] / 1000, OUTLET_PIVOT[1] / 1000
+        thick = y_out - y_in
+        rears = [b[2] for b in still if b[3] - b[2] < 0.04 and b[0] < px + 0.05 and b[1] > px - 0.05
+                 and b[2] > thick - 0.002 and b[2] < 0.5 and b[4] < 0 < b[5]]
+        rear = min(rears) if rears else None
+        if rear is None:
+            warns.append("no cabinet back found behind the drawer")
+        elif rear - thick < 0.0508 - 0.0005:
+            gap = (rear - thick) / 0.0254
+            warns.append(f"{gap:.2f} in behind the box: the guide wants 2 in"
+                         + (" (1.25 to 2 takes a spacer)" if gap >= 1.25 else ", it won't fit"))
+        if rear is not None:
+            depth = rear - (front - y_in) + 0.019
+            if depth > 0.610 + 0.02:
+                warns.append(f"cabinet about {depth / 0.0254:.0f} in deep: the guide stops at 24 in")
+        sides = [b[0] for b in still if b[1] - b[0] < 0.04 and b[0] > (x1 - cx) and b[3] > py and b[2] < py
+                 and b[4] < -0.02 < b[5]]
+        right = min(sides) if sides else (x1 - cx) + 0.025
+        arm = min(OUTLET_ARM, right - px - 0.022)
+        if arm * 2 < travel * 1.06:
+            arm = travel * 1.06 / 2
+            warns.append("the cord arm has to reach past the cabinet side on this drawer")
+
+        coll = g.users_collection[0] if g.users_collection else scene.collection
+
+        def put(obj, parent, matrix=None):
+            coll.objects.link(obj)
+            obj["handoff_rig"] = True
+            obj[OUTLET] = g.name
+            obj.parent = parent
+            if matrix is not None:
+                obj.matrix_world = matrix
+            return obj
+
+        def empty(name, parent, matrix=None):
+            o = put(bpy.data.objects.new(name, None), parent, matrix)
+            o.empty_display_size = 0.03
+            bpy.context.view_layer.update()
+            return o
+
+        # with the drawer: the cover, the box behind, the arm's first link and the cord's loop
+        head = empty(f"Outlet {g.name}", g, unit)
+        turn = Matrix.Rotation(math.radians(-90), 4, "Y") if kind == "vertical" else Matrix.Identity(4)
+        for o in _outlet_face(finish):
+            o.data.transform(turn)
+            o.matrix_basis = turn @ o.matrix_basis @ turn.inverted()
+            put(o, head)
+        ax, ay = OUTLET_PIVOT
+        put(_box("outlet arm bracket", ax - 9, -60, 44, 62, -60, -28, "black plastic", 1.5), head)
+        put(_cylinder("outlet arm pin", 7, -62, -30, "Z", "zinc", at=(ax, ay), segments=20), head)
+        put(_tube("outlet cord loop", [(-62, 24, 2), (-84, 24, 0), (-100, 34, -14), (-96, 50, -34),
+                                       (ax, ay, -46)], 5.0, "black plastic"), head)
+
+        def angle(sign):
+            def fn(u):
+                if g.get("handoff_when") == "last":
+                    u = max(0.0, u - DOORS_FIRST) / (1 - DOORS_FIRST)
+                return sign * math.asin(min(1.0, travel * u / (2 * arm)))
+            return fn
+
+        L = arm * 1000
+        one = empty("outlet arm move", head)
+        one.location = (px, py, 0)
+        _drive_curve(one, "rotation_euler", 2, ctrl, angle(1.0))
+        put(_box("outlet arm lower", 0, L, -5, 5, -56, -40, "black plastic", 2.0), one)
+        put(_tube("outlet cord lower", [(6, 0, -37.5), (L * 0.5, 0, -37.5), (L - 6, 0, -37.5)], 4.5,
+                  "black plastic"), one)
+
+        # on the cabinet: the second link (from its own pin to the elbow), the bracket and the cord
+        base = empty("outlet rear", fixed, unit @ Matrix.Translation((px, py, 0)))
+        two = empty("outlet arm back move", base)
+        two.matrix_basis = Matrix.Identity(4)
+        _drive_curve(two, "rotation_euler", 2, ctrl, angle(-1.0))
+        put(_box("outlet arm upper", 0, L, -5, 5, 6, 20, "black plastic", 2.0), two)
+        put(_box("outlet elbow", L - 9, L + 9, -7, 7, -58, 22, "black plastic", 3.0), two)
+        put(_cylinder("outlet elbow pin", 4, 22, 25, "Z", "zinc", at=(L, 0), segments=16), two)
+        put(_tube("outlet cord upper", [(6, 0, 23), (L * 0.5, 0, 23), (L - 8, 0, 23)], 4.5, "black plastic"), two)
+        reach = ((rear - py) if rear is not None else 0.03) * 1000
+        reach = max(reach, 8.0)
+        put(_cylinder("outlet rear pin", 6, -2, 24, "Z", "zinc", segments=20), base)
+        put(_box("outlet rear bracket arm", -10, 10, 0, reach, -6, 2, "zinc", 0.8), base)
+        put(_box("outlet rear bracket plate", -16, 16, reach - 3, reach, -46, 30, "zinc", 0.8), base)
+        for k, bz in enumerate((-36, 20)):
+            put(_hex_screw(f"outlet rear screw {k}", reach - 3, "zinc", at=(0, bz), r=3.4, h=1.6, socket=2.0,
+                           drive="cross", axis="Y", sign=-1.0), base)
+        put(_box("outlet strain relief", -8, 8, reach - 19, reach - 3, -44, -20, "black plastic", 3.0), base)
+        floors = [b[5] for b in still if b[5] - b[4] < 0.04 and b[5] < -0.1
+                  and b[0] < px < b[1] and b[2] < py < b[3]]
+        drop = (-max(floors) * 1000 - 30) if floors else 420.0
+        drop = max(120.0, min(drop, 620.0))
+        cy = reach - 11
+        put(_tube("outlet cord drop", [(0, cy, -40), (0, cy, -90), (14, cy, -drop * 0.55), (4, cy, -drop + 40),
+                                       (-22, cy, -drop + 6), (-44, cy, -drop + 18)], 5.0, "black plastic"), base)
+        put(_cylinder("outlet plug", 19, reach - 17, reach - 2, "Y", "black plastic", at=(-58, -drop + 22),
+                      segments=32), base)
+        _finishes([o for o in bpy.data.objects if o.get(OUTLET) == g.name and o.type == "MESH"])
+        bpy.context.view_layer.update()
+    scene.frame_set(frame)
+    return {"drawer": _base_name(g.name), "type": kind, "box_wide_mm": round(wide * 1000),
+            "inside_high_mm": round(high * 1000), "behind_mm": None if rear is None else round((rear - thick) * 1000),
+            "arm_mm": round(arm * 1000), "warnings": warns}
+
+
+class HANDOFF_OT_add_outlet(bpy.types.Operator):
+    bl_idname = "handoff.add_outlet"
+    bl_label = "Drawer outlet"
+    bl_description = "Put a charging outlet on the back of the selected drawer, its cord arm moving with it"
+    bl_options = {"REGISTER", "UNDO"}
+    finish: bpy.props.EnumProperty(name="Colour", items=OUTLET_FINISHES, default="white")
+
+    def execute(self, context):
+        try:
+            r = add_outlet(context.scene, list(context.selected_objects), self.finish)
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        said = f"Outlet in {r['drawer']}"
+        if r["warnings"]:
+            self.report({"WARNING"}, said + ". " + "; ".join(r["warnings"]))
+        else:
+            self.report({"INFO"}, said)
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_remove_outlet(bpy.types.Operator):
+    bl_idname = "handoff.remove_outlet"
+    bl_label = "Remove outlet"
+    bl_description = "Take the outlet out of the selected drawer"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        try:
+            count = remove_outlet(context.scene, list(context.selected_objects))
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, "Outlet removed" if count else "That drawer has no outlet")
+        return {"FINISHED"}
+
+
+# --------------------------------------------------------------------------------------------
+# Section cut: one object in the viewport cuts away everything on one side of it, boards and
+# hardware alike. It is done in the materials, so instances cut too, nothing is changed in the
+# meshes, and moving the object (or keying it) animates the cut.
+# --------------------------------------------------------------------------------------------
+
+SECTION = "Handoff section cut"
+SECTION_GROUP = "Handoff section"
+SECTION_PLAIN = "Handoff section plain"
+
+
+def _section_group(cutter):
+    """The node group: shader in, the same shader cut and capped out."""
+    group = bpy.data.node_groups.get(SECTION_GROUP)
+    if group is None:
+        group = bpy.data.node_groups.new(SECTION_GROUP, "ShaderNodeTree")
+        face = group.interface
+        face.new_socket("Shader", in_out="INPUT", socket_type="NodeSocketShader")
+        cap = face.new_socket("Cap", in_out="INPUT", socket_type="NodeSocketFloat")
+        cap.default_value, cap.min_value, cap.max_value = 1.0, 0.0, 1.0
+        face.new_socket("Shader", in_out="OUTPUT", socket_type="NodeSocketShader")
+        n, link = group.nodes, group.links.new
+        inp, out = n.new("NodeGroupInput"), n.new("NodeGroupOutput")
+        at = n.new("ShaderNodeTexCoord")
+        at.name = "Cutter"
+        xyz = n.new("ShaderNodeSeparateXYZ")
+        side = n.new("ShaderNodeMath")
+        side.operation = "GREATER_THAN"
+        side.inputs[1].default_value = 0.0
+        link(at.outputs["Object"], xyz.inputs[0])
+        link(xyz.outputs["Z"], side.inputs[0])
+        geo = n.new("ShaderNodeNewGeometry")
+        inside = n.new("ShaderNodeMath")
+        inside.operation = "MULTIPLY"
+        link(geo.outputs["Backfacing"], inside.inputs[0])
+        link(inp.outputs["Cap"], inside.inputs[1])
+        flat = n.new("ShaderNodeEmission")  # the cut face: one flat colour, like a drawn section
+        flat.name = "Cut face"
+        flat.inputs["Color"].default_value = (0.35, 0.05, 0.03, 1.0)
+        capped, cut = n.new("ShaderNodeMixShader"), n.new("ShaderNodeMixShader")
+        clear = n.new("ShaderNodeBsdfTransparent")
+        link(inside.outputs[0], capped.inputs[0])
+        link(inp.outputs["Shader"], capped.inputs[1])
+        link(flat.outputs[0], capped.inputs[2])
+        link(side.outputs[0], cut.inputs[0])
+        link(capped.outputs[0], cut.inputs[1])
+        link(clear.outputs[0], cut.inputs[2])
+        link(cut.outputs[0], out.inputs[0])
+    group.nodes["Cutter"].object = cutter
+    return group
+
+
+def _job_drawn(scene):
+    """Every object that shows in a render of the job: its own, and what its instances draw."""
+    found, seen = [], set()
+    for o in scene.objects:
+        if o.hide_render or o.get("quick_shots"):
+            continue
+        if o.type == "MESH":
+            found.append(o)
+        elif o.instance_type == "COLLECTION" and o.instance_collection and o.instance_collection.name not in seen:
+            seen.add(o.instance_collection.name)
+            found += [c for c in o.instance_collection.all_objects if c.type == "MESH" and not c.hide_render]
+    return found
+
+
+def _see_through(mat):
+    return any(n.type == "BSDF_PRINCIPLED" and n.inputs["Transmission Weight"].default_value > 0.5
+               or n.type == "BSDF_GLASS" for n in mat.node_tree.nodes)
+
+
+def section_refresh(scene):
+    """Cuts every material the job draws with. Safe to run again: after materials or hardware
+    change, the new ones are added. Returns (materials cut, materials that could not be)."""
+    cutter = bpy.data.objects.get(SECTION)
+    if cutter is None:
+        return 0, []
+    group = _section_group(cutter)
+    glass, mats = set(), set()
+    plain = None
+    for o in _job_drawn(scene):
+        if not any(s.material for s in o.material_slots):
+            if plain is None:
+                plain = bpy.data.materials.get(SECTION_PLAIN)
+                if plain is None:
+                    plain = bpy.data.materials.new(SECTION_PLAIN)
+                    plain.use_nodes = True
+            if o.material_slots:
+                o.material_slots[0].material = plain
+            elif o.data.library is None:
+                o.data.materials.append(plain)
+        for s in o.material_slots:
+            if s.material is not None:
+                mats.add(s.material)
+                if is_glass(o):
+                    glass.add(s.material)
+    done, skipped = 0, []
+    for mat in mats:
+        if mat.library is not None or mat.node_tree is None:
+            skipped.append(mat.name)
+            continue
+        nt = mat.node_tree
+        if any(n.type == "GROUP" and n.node_tree == group for n in nt.nodes):
+            done += 1
+            continue
+        fed = [n.inputs["Surface"] for n in nt.nodes if n.type == "OUTPUT_MATERIAL" and n.inputs["Surface"].is_linked]
+        for surface in fed:
+            node = nt.nodes.new("ShaderNodeGroup")
+            node.node_tree = group
+            node.location = (surface.node.location.x, surface.node.location.y - 200)
+            node.inputs["Cap"].default_value = 0.0 if mat in glass or _see_through(mat) else 1.0
+            nt.links.new(surface.links[0].from_socket, node.inputs["Shader"])
+            nt.links.new(node.outputs["Shader"], surface)
+        done += bool(fed)
+    return done, skipped
+
+
+def _job_box(scene):
+    pts = [o.matrix_world @ Vector(c) for o in scene.objects
+           if o.type == "MESH" and not o.hide_render and not o.get("quick_shots") for c in o.bound_box]
+    if not pts:
+        raise ValueError("Nothing to cut: import your job first")
+    return (Vector([min(p[i] for p in pts) for i in range(3)]), Vector([max(p[i] for p in pts) for i in range(3)]))
+
+
+# which way the cut-away side faces, and the turn that points the cutter's +Z there
+SECTION_WAYS = {"front": ((0, -1, 0), (math.pi / 2, 0, 0)), "side": ((1, 0, 0), (0, math.pi / 2, 0)),
+                "top": ((0, 0, 1), (0, 0, 0))}
+
+
+def add_section(scene, way="front", through=None):
+    """Puts the cutter through `through` (a selected part) or the middle of the job."""
+    scene, _ = job_scene(scene)
+    bpy.context.view_layer.update()
+    lo, hi = _job_box(scene)
+    at = (lo + hi) / 2
+    if through is not None and through.type == "MESH" and through.name in scene.objects:
+        at = sum((through.matrix_world @ Vector(c) for c in through.bound_box), Vector()) / 8
+    cutter = bpy.data.objects.get(SECTION)
+    if cutter is None:
+        cutter = bpy.data.objects.new(SECTION, None)
+        scene.collection.objects.link(cutter)
+    cutter.animation_data_clear()
+    cutter.empty_display_type = "CUBE"  # flattened: it shows as the sheet that does the cutting
+    cutter.empty_display_size = 1.0
+    cutter.rotation_euler = SECTION_WAYS[way][1]
+    cutter.location = at
+    size = (hi - lo) / 2 * 1.1
+    half = {"front": (size.x, size.z), "side": (size.z, size.y), "top": (size.x, size.y)}[way]
+    cutter.scale = (max(half[0], 0.05), max(half[1], 0.05), 0.001)
+    bpy.context.view_layer.update()
+    if scene.render.engine == "CYCLES":  # every cut surface a ray passes counts as a see-through one
+        scene.cycles.transparent_max_bounces = max(scene.cycles.transparent_max_bounces, 64)
+    return section_refresh(scene)
+
+
+def remove_section(scene):
+    group = bpy.data.node_groups.get(SECTION_GROUP)
+    for mat in bpy.data.materials:
+        nt = mat.node_tree
+        if nt is None or group is None:
+            continue
+        for node in [n for n in nt.nodes if n.type == "GROUP" and n.node_tree == group]:
+            if node.inputs["Shader"].is_linked:
+                source = node.inputs["Shader"].links[0].from_socket
+                for link in list(node.outputs["Shader"].links):
+                    nt.links.new(source, link.to_socket)
+            nt.nodes.remove(node)
+    plain = bpy.data.materials.get(SECTION_PLAIN)
+    if plain is not None:
+        bpy.data.materials.remove(plain)
+    if group is not None:
+        bpy.data.node_groups.remove(group)
+    cutter = bpy.data.objects.get(SECTION)
+    if cutter is not None:
+        bpy.data.objects.remove(cutter, do_unlink=True)
+
+
+def sweep_section(scene, frames=48, open_after=36):
+    """Keys the cutter from clear of the job to where it is now, starting at the current frame;
+    `open_after` frames more then open the fronts (0 leaves them alone)."""
+    cutter = bpy.data.objects.get(SECTION)
+    if cutter is None:
+        raise ValueError("Add a section cut first")
+    bpy.context.view_layer.update()
+    lo, hi = _job_box(scene)
+    normal = (cutter.matrix_world.to_3x3() @ Vector((0, 0, 1))).normalized()
+    end = cutter.location.copy()
+    corners = [Vector((x, y, z)) for x in (lo.x, hi.x) for y in (lo.y, hi.y) for z in (lo.z, hi.z)]
+    clear = max((c - end).dot(normal) for c in corners) + 0.02
+    start = scene.frame_current
+    for frame, where in ((start, end + normal * max(clear, 0.0)), (start + frames, end)):
+        cutter.location = where
+        cutter.keyframe_insert("location", frame=frame)
+    last = start + frames
+    ctrl = bpy.data.objects.get(CONTROL)
+    if open_after and ctrl is not None and "open" in ctrl:
+        for frame, value in ((last, 0.0), (last + open_after, 1.0)):
+            ctrl["open"] = value
+            ctrl.keyframe_insert('["open"]', frame=frame)
+        last += open_after
+    scene.frame_end = max(scene.frame_end, last)
+    scene.frame_set(start)
+
+
+class HANDOFF_OT_section(bpy.types.Operator):
+    bl_idname = "handoff.section"
+    bl_label = "Section cut"
+    bl_description = ("Cut away one side of the job, through the selected part or the middle. Move the cut "
+                      "with G, turn it with R, key it with I. Shows in Material Preview and renders")
+    bl_options = {"REGISTER", "UNDO"}
+    way: bpy.props.EnumProperty(name="Cut away", items=[("front", "Front", ""), ("side", "Side", ""), ("top", "Top", "")])
+
+    def execute(self, context):
+        picked = context.active_object if context.active_object in context.selected_objects else None
+        try:
+            done, skipped = add_section(context.scene, self.way, picked)
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        cutter = bpy.data.objects[SECTION]
+        for o in context.selected_objects:
+            o.select_set(False)
+        if cutter.name in context.view_layer.objects:
+            cutter.select_set(True)
+            context.view_layer.objects.active = cutter
+        msg = f"{done} materials cut. Press G to move the cut"
+        if skipped:
+            msg += f"; {len(skipped)} linked materials stay whole"
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_sweep_section(bpy.types.Operator):
+    bl_idname = "handoff.sweep_section"
+    bl_label = "Animate the cut"
+    bl_description = "Key the cut sweeping in to where it is now, from the current frame, then the fronts opening"
+    bl_options = {"REGISTER", "UNDO"}
+    frames: bpy.props.IntProperty(name="Cut takes (frames)", default=48, min=1)
+    open_after: bpy.props.IntProperty(name="Then fronts open (frames, 0 = no)", default=36, min=0)
+
+    def execute(self, context):
+        try:
+            sweep_section(context.scene, self.frames, self.open_after)
+        except Exception as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        self.report({"INFO"}, "Keyed. Press Space to play it")
+        return {"FINISHED"}
+
+
+class HANDOFF_OT_remove_section(bpy.types.Operator):
+    bl_idname = "handoff.remove_section"
+    bl_label = "Remove the cut"
+    bl_description = "Take the cutter out and put the materials back as they were"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        remove_section(context.scene)
+        return {"FINISHED"}
+
+
+CLASSES = (HANDOFF_OT_add_outlet, HANDOFF_OT_remove_outlet, HANDOFF_OT_make_default, HANDOFF_OT_apply_looks, HANDOFF_OT_hardware, HANDOFF_OT_glass, HANDOFF_OT_fronts, HANDOFF_OT_all,
            HANDOFF_OT_open_model, HANDOFF_OT_try_draft, HANDOFF_OT_save_draft, HANDOFF_OT_delete_choice,
-           HANDOFF_OT_keep_looks, HANDOFF_UL_materials, HANDOFF_OT_find_materials, HANDOFF_OT_apply_materials,
+           HANDOFF_OT_keep_looks, HANDOFF_OT_section, HANDOFF_OT_sweep_section,
+           HANDOFF_OT_remove_section, HANDOFF_OT_own_part, HANDOFF_UL_materials, HANDOFF_OT_find_materials, HANDOFF_OT_apply_materials,
            HANDOFF_OT_split_material, HANDOFF_OT_remove_split, HANDOFF_OT_save_material_set,
-           HANDOFF_OT_load_material_set)
+           HANDOFF_OT_load_material_set, HANDOFF_OT_swap_material, HANDOFF_OT_swap_pick, HANDOFF_OT_add_hinge, HANDOFF_OT_add_motion, HANDOFF_OT_remove_hinge,
+           HANDOFF_OT_check_collisions)
 
 
 class HandoffPick(bpy.types.PropertyGroup):
@@ -4823,6 +7145,8 @@ class HandoffPick(bpy.types.PropertyGroup):
     runner: bpy.props.EnumProperty(name="Side-mount runner", items=_choice_items("runner"))
     under: bpy.props.EnumProperty(name="Undermount runner", items=_choice_items("under"))
     legrabox: bpy.props.EnumProperty(name="LEGRABOX drawers", items=_choice_items("legrabox"))
+    pocket: bpy.props.EnumProperty(name="Pocket door slide", items=_choice_items("pocket"))
+    slider: bpy.props.EnumProperty(name="Sliding door gear", items=_choice_items("slider"))
     pull: bpy.props.EnumProperty(name="Pull", items=_choice_items("pull"))
     knob: bpy.props.EnumProperty(name="Knob", items=_choice_items("knob"))
     pulls_where: bpy.props.EnumProperty(
@@ -4894,6 +7218,35 @@ class HANDOFF_PT_panel(bpy.types.Panel):
         if ctrl is not None and "open" in ctrl:
             col.separator()
             col.prop(ctrl, '["open"]', text="Open", slider=True)
+        col.separator()
+        col.label(text="Selected panel")
+        row = col.row(align=True)
+        row.operator(HANDOFF_OT_add_hinge.bl_idname, text="Hinge left").side = "left"
+        row.operator(HANDOFF_OT_add_hinge.bl_idname, text="Hinge right").side = "right"
+        row = col.row(align=True)
+        for side in ("left", "right"):
+            op = row.operator(HANDOFF_OT_add_hinge.bl_idname, text=f"Pocket {side}")
+            op.side, op.pocket = side, True
+        for row_kinds in (("slide",), ("rollout", "file"), ("hk", "hks"), ("hl", "hf"), ("hs",)):
+            row = col.row(align=True)
+            for kind in row_kinds:
+                op = row.operator(HANDOFF_OT_add_motion.bl_idname, text=dict((k, n) for k, n, _ in MOTIONS)[kind])
+                op.kind = kind
+        col.operator(HANDOFF_OT_check_collisions.bl_idname, icon="VIEWZOOM")
+        col.operator(HANDOFF_OT_remove_hinge.bl_idname, icon="X")
+        col.separator()
+        col.label(text="Section cut, cutting away the")
+        row = col.row(align=True)
+        for way in ("front", "side", "top"):
+            row.operator(HANDOFF_OT_section.bl_idname, text=way.title()).way = way
+        if bpy.data.objects.get(SECTION) is not None:
+            col.operator(HANDOFF_OT_sweep_section.bl_idname, icon="ANIM")
+            col.operator(HANDOFF_OT_remove_section.bl_idname, icon="X")
+        col.separator()
+        col.label(text="Selected drawer")
+        row = col.row(align=True)
+        row.operator(HANDOFF_OT_add_outlet.bl_idname, text="Add outlet", icon="PLUGIN")
+        row.operator(HANDOFF_OT_remove_outlet.bl_idname, text="Remove outlet")
 
 
 class HANDOFF_PT_hardware(bpy.types.Panel):
@@ -4912,6 +7265,7 @@ class HANDOFF_PT_hardware(bpy.types.Panel):
             if getattr(pick, kind).startswith("lib:"):
                 row.operator(HANDOFF_OT_delete_choice.bl_idname, text="", icon="X").kind = kind
         col.prop(pick, "pulls_where")
+        col.operator(HANDOFF_OT_own_part.bl_idname, icon="EYEDROPPER")
         col.operator(HANDOFF_OT_hardware.bl_idname, icon="MODIFIER")
         col.operator(HANDOFF_OT_make_default.bl_idname, icon="PINNED")
         settings, _ = _looks_settings(context.scene)
@@ -4969,6 +7323,9 @@ def register():
     bpy.types.Scene.handoff_mats = bpy.props.CollectionProperty(type=HandoffMat)
     bpy.types.Scene.handoff_mat_index = bpy.props.IntProperty()
     bpy.types.Scene.handoff_mat_set = bpy.props.EnumProperty(name="Material set", items=_set_items)
+    bpy.types.Scene.handoff_swap_from = bpy.props.EnumProperty(name="Replace", items=_swap_items)
+    bpy.types.Scene.handoff_swap_with = bpy.props.PointerProperty(
+        name="With", type=bpy.types.Material, poll=lambda self, m: not m.get("handoff_edge"))
     bpy.types.Scene.handoff_looks_path = bpy.props.StringProperty(
         name="looks.json", subtype="FILE_PATH", default="")
     bpy.types.Scene.handoff_match = bpy.props.BoolProperty(
@@ -4989,6 +7346,8 @@ def unregister():
     del bpy.types.Scene.handoff_match
     del bpy.types.Scene.handoff_looks_path
     del bpy.types.Scene.handoff_mat_set
+    del bpy.types.Scene.handoff_swap_from
+    del bpy.types.Scene.handoff_swap_with
     del bpy.types.Scene.handoff_mat_index
     del bpy.types.Scene.handoff_mats
     bpy.utils.unregister_class(HandoffMat)

@@ -5,7 +5,7 @@ scene you were working in keeps its cameras, lights, world and render settings.
 
   subject.py  what is in the scene: size, floor, which way the fronts face, frames where doors open
   build.py    backdrop, lights, cameras, exposure
-  tour.py     the route from the sweep to each detail and back
+  tour.py     the tour's route, and the drawers opening one by one for it
   gif.py      a small GIF writer
   __init__.py settings, panel, and the operators that build and render
 """
@@ -13,7 +13,7 @@ scene you were working in keeps its cameras, lights, world and render settings.
 bl_info = {
     "name": "Quick Shots",
     "author": "Nick",
-    "version": (0, 3, 2),
+    "version": (0, 4, 0),
     "blender": (4, 2, 0),
     "location": "3D View > Sidebar (N) > Quick Shots",
     "description": "Backdrop, lights and cameras fitted to your cabinets, rendered as a set",
@@ -400,21 +400,33 @@ class QUICKSHOTS_OT_sweep(_Movie, bpy.types.Operator):
 class QUICKSHOTS_OT_tour(_Movie, bpy.types.Operator):
     bl_idname = "quick_shots.tour"
     bl_label = "Make a tour GIF"
-    bl_description = ("Sweep across the front while the doors and drawers open, then zoom to each detail shot "
-                      "you ticked (close-up, drawer, interior) and back, as a loop. Takes about two and a half "
-                      "times as long as a sweep")
-    HUNDREDTHS = 7
+    bl_description = ("One smooth move, as a loop: round the cabinets while they open, in to a drawer's side, up "
+                      "over it to look inside, to the edge of the top and back. Lasts about five times as long as "
+                      "a sweep, and takes longer to render")
+    HUNDREDTHS = 8
     NAME = "Tour"
 
     def plan(self, scene):
-        cam, pose, count, self.shown = tour.rig(scene, self.HUNDREDTHS / 100)
-        self.order = list(range(count))
+        cam, pose, count, self.release = tour.rig(scene, self.HUNDREDTHS / 100)
+        self.order, self.shown = list(range(count)), [1] * count
 
         def aim(i):
             scene.camera = cam
             pose(i)
 
         return self.frame_jobs(aim, count)
+
+    def begin(self, scene):
+        self.release = lambda: None
+        try:
+            super().begin(scene)
+        except Exception:
+            self.release()
+            raise
+
+    def restore(self):
+        self.release()
+        super().restore()
 
 
 class QUICKSHOTS_OT_back(bpy.types.Operator):
@@ -549,8 +561,6 @@ class QUICKSHOTS_PT_sweep(bpy.types.Panel):
         col.scale_y = 1.3
         col.operator("quick_shots.sweep", icon="CAMERA_DATA")
         col.operator("quick_shots.tour", icon="VIEWZOOM")
-        ticked = [name for key, name, *_ in SHOTS if key in s.shots and key in {"DETAIL", "DRAWER", "INSIDE"}]
-        layout.label(text="Tour stops: " + (", ".join(ticked) or "none, tick a detail shot above"))
 
 
 CLASSES = (QuickShotsSettings, QUICKSHOTS_OT_setup, QUICKSHOTS_OT_shoot, QUICKSHOTS_OT_render,
