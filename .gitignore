@@ -5,3 +5,11 @@ __pycache__/
 .~*.lock
 # Blender's and SolidCraft's own output
 /renders/
+downloads/Shop_hardware.zip
+downloads/Shop_hardware/Shop_hardware/hardware.json
+downloads/Shop_hardware/Shop_hardware/HARDWARE_LIBRARY.md
+downloads/Shop_hardware/Shop_hardware/models/blum.blend
+downloads/Shop_hardware/Shop_hardware/models/kessebohmer.blend
+downloads/Shop_hardware/Shop_hardware/models/kv.blend
+downloads/Shop_hardware/Shop_hardware/models/legrabox.blend
+downloads/Shop_hardware/Shop_hardware/models/lifts.blend
